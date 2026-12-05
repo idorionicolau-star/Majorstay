@@ -2,12 +2,15 @@ export const dynamic = 'force-dynamic';
 
 import { NextResponse } from 'next/server';
 import { initializeAdmin, verifyIdToken } from '@/lib/firebase-admin';
+import { getEmployeeCached } from '@/lib/server-cache';
+import { authFailedResponse, serverErrorResponse } from '@/lib/auth-failure';
 import { cashDifference, summarizeShiftSales } from '@/lib/shifts';
 import { sendShiftCloseEmail } from '@/lib/shift-email-server';
 
 /**
  * Turnos de caixa. A mesma pessoa pode abrir vários (um a seguir ao outro); só há uma caixa aberta de cada vez.
- * GET  ?companyId=…            → { current, lastClosed, otherOpen, recent? }  (recent só para Admin/Dono)
+ * GET  ?companyId=…            → { current, lastClosed, otherOpen, window }  (leve: os ecrãs perguntam de tempos a tempos)
+ * GET  ?companyId=…&full=1     → + recent e current.live (só Admin/Dono: página Controlo e fecho do turno)
  * POST { companyId, action:'open',  openingCash }
  * POST { companyId, action:'close', countedCash, notes }
  * O servidor calcula o esperado a partir das vendas (nunca confia nos valores do cliente) e guarda tudo em companies/{c}/shifts.
@@ -16,7 +19,7 @@ type Ctx = { uid: string; name: string; isManager: boolean; db: FirebaseFirestor
 
 async function authorize(req: Request, companyId: string): Promise<{ error: NextResponse } | Ctx> {
   const decoded = (await verifyIdToken(req)) as { uid: string; email?: string; name?: string; superAdmin?: boolean; companyId?: string } | null;
-  if (!decoded) return { error: NextResponse.json({ error: 'Sessão expirada. Por favor autentique-se novamente.' }, { status: 401 }) };
+  if (!decoded) return { error: authFailedResponse(req) };
   if (!companyId) return { error: NextResponse.json({ error: 'Identificador de empresa em falta.' }, { status: 400 }) };
   if (!decoded.superAdmin && companyId !== decoded.companyId) {
     return { error: NextResponse.json({ error: 'Acesso negado a esta empresa.' }, { status: 403 }) };
@@ -26,7 +29,7 @@ async function authorize(req: Request, companyId: string): Promise<{ error: Next
   let isManager = decoded.superAdmin === true;
   let allowed = isManager;
   if (!allowed) {
-    const emp = await db.doc(`companies/${companyId}/employees/${decoded.uid}`).get();
+    const emp = await getEmployeeCached(db, companyId, decoded.uid);
     if (emp.exists) {
       const d = emp.data() || {};
       name = (d.username as string) || name;
@@ -88,7 +91,11 @@ async function findOpen(ctx: Ctx) {
 
 export async function GET(req: Request) {
   try {
-    const companyId = new URL(req.url).searchParams.get('companyId') || '';
+    const params = new URL(req.url).searchParams;
+    const companyId = params.get('companyId') || '';
+    // Pedido leve (o normal, que os ecrãs fazem de tempos a tempos): sem a lista de turnos nem as vendas do turno.
+    // full=1 (página Controlo, janela de fecho do turno): inclui-as. Cada venda e cada turno lido conta para a cota diária.
+    const full = params.get('full') === '1';
     const ctx = await authorize(req, companyId);
     if ('error' in ctx) return ctx.error;
 
@@ -97,7 +104,7 @@ export async function GET(req: Request) {
     if (openDoc) {
       const data = openDoc.data();
       current = view(openDoc.id, data, ctx.isManager);
-      if (ctx.isManager) {
+      if (ctx.isManager && full) {
         const live = await liveTotals(ctx, data);
         current = { ...current, live: { totals: live.totals, expectedCash: live.expectedCash } };
       }
@@ -118,7 +125,7 @@ export async function GET(req: Request) {
     const lastClosed = lastDoc.exists && lastDoc.data()?.closedAt ? { closedAt: String(lastDoc.data()!.closedAt) } : null;
 
     let recent: ReturnType<typeof view>[] | undefined;
-    if (ctx.isManager) {
+    if (ctx.isManager && full) {
       const snap = await ctx.db.collection(`companies/${companyId}/shifts`).orderBy('openedAt', 'desc').limit(30).get();
       recent = snap.docs.map((d) => view(d.id, d.data(), true));
     }
@@ -135,7 +142,7 @@ export async function GET(req: Request) {
     return NextResponse.json({ current, lastClosed, otherOpen, window, ...(recent ? { recent } : {}) });
   } catch (err) {
     console.error('Erro em GET /api/shifts:', err);
-    return NextResponse.json({ error: 'Não foi possível carregar o turno.' }, { status: 500 });
+    return serverErrorResponse(err, 'Não foi possível carregar o turno.');
   }
 }
 
@@ -244,6 +251,6 @@ export async function POST(req: Request) {
   } catch (err: any) {
     if (err?.status === 409) return NextResponse.json({ error: err.message }, { status: 409 });
     console.error('Erro em POST /api/shifts:', err);
-    return NextResponse.json({ error: 'Não foi possível guardar o turno.' }, { status: 500 });
+    return serverErrorResponse(err, 'Não foi possível guardar o turno.');
   }
 }

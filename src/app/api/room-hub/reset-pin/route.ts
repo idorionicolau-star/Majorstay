@@ -3,6 +3,7 @@ export const dynamic = 'force-dynamic';
 import { NextResponse } from 'next/server';
 import { randomInt } from 'crypto';
 import { initializeAdmin, verifyIdToken } from '@/lib/firebase-admin';
+import { authFailedResponse } from '@/lib/auth-failure';
 
 /**
  * POST { companyId, roomId } (funcionário com acesso a Quartos):
@@ -14,7 +15,7 @@ export async function POST(req: Request) {
     const companyId = typeof body.companyId === 'string' ? body.companyId : '';
     const roomId = typeof body.roomId === 'string' ? body.roomId : '';
     const decoded = (await verifyIdToken(req)) as { uid: string; superAdmin?: boolean; companyId?: string } | null;
-    if (!decoded) return NextResponse.json({ error: 'Sessão expirada. Por favor autentique-se novamente.' }, { status: 401 });
+    if (!decoded) return authFailedResponse(req);
     if (!companyId || !roomId) return NextResponse.json({ error: 'Dados em falta.' }, { status: 400 });
     if (!decoded.superAdmin && companyId !== decoded.companyId) return NextResponse.json({ error: 'Acesso negado a esta empresa.' }, { status: 403 });
 

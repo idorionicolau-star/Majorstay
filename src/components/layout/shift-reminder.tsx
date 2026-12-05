@@ -1,11 +1,12 @@
 'use client';
 
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { Wallet } from 'lucide-react';
 import { useInventory } from '@/context/inventory-context';
 import { sanitizeSchedule, slotAt } from '@/lib/shift-schedule';
+import { useShiftStatus } from '@/hooks/use-shift-status';
 
 const REPEAT_MS = 10 * 60_000; // repete o som a cada 10 minutos enquanto não houver turno
 const CHECK_MS = 60_000;
@@ -19,38 +20,30 @@ export function ShiftReminder() {
   const { companyId, isGuest, isReadOnly, user, companyData } = useInventory();
   const scheduleKey = JSON.stringify(sanitizeSchedule((companyData as { shiftSchedule?: unknown } | null | undefined)?.shiftSchedule));
   const pathname = usePathname();
-  const [noShift, setNoShift] = useState(false);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const lastPlayed = useRef(0);
   const isManager = user?.role === 'Admin' || user?.role === 'Dono';
   const active = !!companyId && !isGuest && !isReadOnly && !isManager;
-
-  const check = useCallback(async () => {
-    if (!active) { setNoShift(false); return; }
-    try {
-      const { getAuth } = await import('firebase/auth');
-      const token = await getAuth().currentUser?.getIdToken();
-      if (!token) return;
-      const res = await fetch(`/api/shifts?companyId=${encodeURIComponent(companyId!)}`, { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store' });
-      if (!res.ok) return; // sem permissão para turnos ou sem ligação: não incomoda
-      const json = await res.json();
-      // quem acabou de fechar o turno (últimas 12 horas) não é lembrado outra vez
-      const since = json.lastClosed ? Date.now() - new Date(json.lastClosed.closedAt).getTime() : Infinity;
-      // com turnos definidos, só lembra dentro da hora de um turno (fora disso ninguém devia estar a trabalhar)
-      const schedule = JSON.parse(scheduleKey);
-      const inShiftHours = schedule.length === 0 || !!slotAt(schedule, new Date());
-      setNoShift(!json.current && !json.otherOpen && !(since >= 0 && since < 12 * 3600_000) && inShiftHours);
-    } catch { /* sem ligação: tenta na próxima vez */ }
-  }, [active, companyId, scheduleKey]);
-
+  // Mesma pergunta ao servidor que a barra do turno e os totais (partilhada, de 2 em 2 min) — este lembrete já não pergunta sozinho.
+  const status = useShiftStatus(active);
+  // a hora de turno muda com o relógio: reavalia de minuto a minuto (sem perguntar ao servidor)
+  const [minute, setMinute] = useState(0);
   useEffect(() => {
-    check();
     if (!active) return;
-    const tick = () => { if (document.visibilityState === 'visible') check(); };
-    const id = setInterval(tick, CHECK_MS);
-    document.addEventListener('visibilitychange', tick);
-    return () => { clearInterval(id); document.removeEventListener('visibilitychange', tick); };
-  }, [active, check, pathname]);
+    const id = setInterval(() => setMinute((n) => n + 1), CHECK_MS);
+    return () => clearInterval(id);
+  }, [active]);
+
+  const noShift = useMemo(() => {
+    if (!active || !status) return false;
+    // quem acabou de fechar o turno (últimas 12 horas) não é lembrado outra vez
+    const since = status.lastClosed ? Date.now() - new Date(status.lastClosed.closedAt).getTime() : Infinity;
+    // com turnos definidos, só lembra dentro da hora de um turno (fora disso ninguém devia estar a trabalhar)
+    const schedule = JSON.parse(scheduleKey);
+    const inShiftHours = schedule.length === 0 || !!slotAt(schedule, new Date());
+    return !status.current && !status.otherOpen && !(since >= 0 && since < 12 * 3600_000) && inShiftHours;
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `minute` força a reavaliação com o relógio
+  }, [active, status, scheduleKey, minute]);
 
   const play = useCallback(() => {
     const now = Date.now();

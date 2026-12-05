@@ -4,6 +4,8 @@ import { isDishRef, dishIdOf, dishAvailable, dishDayKey } from '@/lib/dishes';
 import { KITCHEN_ENABLED, isKitchenProduct } from '@/lib/features';
 import { NextResponse } from 'next/server';
 import { initializeAdmin, verifyIdToken } from '@/lib/firebase-admin';
+import { getEmployeeCached } from '@/lib/server-cache';
+import { authFailedResponse, isQuotaError, serverErrorResponse } from '@/lib/auth-failure';
 import type { StayConsumptionItem } from '@/lib/types';
 import { contractedStayAmount } from '@/lib/hospitality-calc';
 
@@ -19,7 +21,7 @@ interface AuthorizeResult {
 async function authorizeUser(req: Request, companyId: string, kitchenOrderOnly = false): Promise<{ error: NextResponse } | AuthorizeResult> {
   const decoded = (await verifyIdToken(req)) as AuthorizeResult['decoded'] | null;
   if (!decoded) {
-    return { error: NextResponse.json({ error: 'Sessão expirada. Por favor autentique-se novamente.' }, { status: 401 }) };
+    return { error: authFailedResponse(req) };
   }
   if (!companyId || typeof companyId !== 'string') {
     return { error: NextResponse.json({ error: 'Identificador de empresa em falta.' }, { status: 400 }) };
@@ -36,7 +38,7 @@ async function authorizeUser(req: Request, companyId: string, kitchenOrderOnly =
   let isAuthorized = decoded.superAdmin === true;
 
   if (!decoded.superAdmin) {
-    const employeeDoc = await db.doc(`companies/${companyId}/employees/${decoded.uid}`).get();
+    const employeeDoc = await getEmployeeCached(db, companyId, decoded.uid);
     if (employeeDoc.exists) {
       const empData = employeeDoc.data() || {};
       employeeName = (empData.username as string) || employeeName;
@@ -564,6 +566,7 @@ export async function POST(req: Request) {
   } catch (err: unknown) {
     const errorMsg = err instanceof Error ? err.message : 'Erro ao processar consumos do quarto.';
     console.error('Erro em /api/stays/consumption:', errorMsg);
+    if (isQuotaError(err)) return serverErrorResponse(err, '');
     return NextResponse.json(
       { error: errorMsg },
       { status: 400 }

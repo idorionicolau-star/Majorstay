@@ -2,6 +2,7 @@ export const dynamic = 'force-dynamic';
 
 import { NextResponse } from 'next/server';
 import { initializeAdmin, verifyIdToken } from '@/lib/firebase-admin';
+import { authFailedResponse } from '@/lib/auth-failure';
 
 /**
  * GET /api/room-orders/review?companyId=… — só Admin/Dono.
@@ -20,7 +21,7 @@ export async function GET(req: Request) {
   try {
     const companyId = new URL(req.url).searchParams.get('companyId') || '';
     const decoded = (await verifyIdToken(req)) as { uid: string; superAdmin?: boolean; companyId?: string } | null;
-    if (!decoded) return NextResponse.json({ error: 'Sessão expirada. Por favor autentique-se novamente.' }, { status: 401 });
+    if (!decoded) return authFailedResponse(req);
     if (!companyId) return NextResponse.json({ error: 'Identificador de empresa em falta.' }, { status: 400 });
     if (!decoded.superAdmin && companyId !== decoded.companyId) {
       return NextResponse.json({ error: 'Acesso negado a esta empresa.' }, { status: 403 });

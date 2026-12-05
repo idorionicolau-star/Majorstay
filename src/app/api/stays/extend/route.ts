@@ -2,6 +2,8 @@ export const dynamic = 'force-dynamic';
 
 import { NextResponse } from 'next/server';
 import { initializeAdmin, verifyIdToken } from '@/lib/firebase-admin';
+import { getEmployeeCached } from '@/lib/server-cache';
+import { authFailedResponse, serverErrorResponse } from '@/lib/auth-failure';
 import { calculateExpectedCheckOut, stayChargeForHours, totalContractedHours } from '@/lib/hospitality-calc';
 import { subscriptionBlocked, MAX_CONTRACTED_HOURS } from '@/lib/stay-checkin';
 
@@ -11,7 +13,7 @@ import { subscriptionBlocked, MAX_CONTRACTED_HOURS } from '@/lib/stay-checkin';
  */
 async function authorizeUser(req: Request, companyId: unknown) {
   const decoded = (await verifyIdToken(req)) as any;
-  if (!decoded) return { error: NextResponse.json({ error: 'Sessão expirada. Por favor autentique-se novamente.' }, { status: 401 }) };
+  if (!decoded) return { error: authFailedResponse(req) };
   if (!companyId || typeof companyId !== 'string') return { error: NextResponse.json({ error: 'Identificador de empresa em falta.' }, { status: 400 }) };
   if (!decoded.superAdmin && companyId !== decoded.companyId) return { error: NextResponse.json({ error: 'Acesso negado a esta empresa.' }, { status: 403 }) };
 
@@ -20,7 +22,7 @@ async function authorizeUser(req: Request, companyId: unknown) {
   let employeeName = decoded.name || decoded.email || 'Recepção';
   let ok = decoded.superAdmin === true;
   if (!ok) {
-    const emp = await db.doc(`companies/${companyId}/employees/${decoded.uid}`).get();
+    const emp = await getEmployeeCached(db, companyId, decoded.uid);
     if (emp.exists) {
       const d = emp.data() || {};
       employeeName = d.username || employeeName;
@@ -94,6 +96,6 @@ export async function POST(req: Request) {
   } catch (e: any) {
     if (e?.http) return NextResponse.json({ error: e.message }, { status: e.http });
     console.error('[stays/extend]', e);
-    return NextResponse.json({ error: 'Não foi possível prorrogar a estadia. Tente de novo.' }, { status: 500 });
+    return serverErrorResponse(e, 'Não foi possível prorrogar a estadia. Tente de novo.');
   }
 }

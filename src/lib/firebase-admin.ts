@@ -1,5 +1,7 @@
 import * as admin from 'firebase-admin';
 import { isSuperAdminEmail } from '@/lib/super-admin';
+import { TtlCache } from '@/lib/server-cache';
+import { isQuotaError, markAuthFailure } from '@/lib/auth-failure';
 
 function getCredential() {
     const serviceAccountKey = process.env.FIREBASE_SERVICE_ACCOUNT_KEY;
@@ -26,6 +28,8 @@ export function initializeAdmin() {
     return admin;
 }
 
+const userProfiles = new TtlCache<{ exists: boolean; data: Record<string, any> }>(60_000);
+
 export async function verifyIdToken(req: Request) {
     const authHeader = req.headers.get('Authorization');
     if (!authHeader || !authHeader.startsWith('Bearer ')) {
@@ -33,31 +37,53 @@ export async function verifyIdToken(req: Request) {
     }
 
     const token = authHeader.split('Bearer ')[1];
+    let adminApp: typeof admin;
+    let decodedToken: admin.auth.DecodedIdToken;
     try {
-        const adminApp = initializeAdmin();
-        const decodedToken = await adminApp.auth().verifyIdToken(token);
+        adminApp = initializeAdmin();
+        decodedToken = await adminApp.auth().verifyIdToken(token);
+    } catch (error) {
+        console.error('Error verifying Firebase ID token:', error);
+        // token errado ou expirado (auth/...): sessão expirada. O resto (credenciais, rede do Google): falha do servidor.
+        const code = String((error as { code?: unknown })?.code || '');
+        if (!code.startsWith('auth/') || code === 'auth/internal-error') markAuthFailure(req, 'server');
+        return null;
+    }
 
-        // Fetch companyId and superAdmin status from the users collection
-        const userDoc = await adminApp.firestore().doc(`users/${decodedToken.uid}`).get();
-        if (userDoc.exists) {
-            const userData = userDoc.data();
+    // Perfil do utilizador (empresa e super-administrador): guardado 1 minuto, porque a app pergunta muitas vezes
+    // e cada leitura conta para a cota diária do Firestore.
+    try {
+        let profile = userProfiles.get(decodedToken.uid);
+        let fresh = false;
+        if (!profile) {
+            const userDoc = await adminApp.firestore().doc(`users/${decodedToken.uid}`).get();
+            profile = { exists: userDoc.exists, data: userDoc.data() || {} };
+            fresh = true;
+        }
+        if (profile.exists) {
+            const userData = profile.data;
             let superAdmin = userData?.superAdmin === true;
             // Os emails de super-administrador (lib/super-admin.ts), com o email verificado (ex.: entrada com Google),
             // ganham a marca no Firestore sozinhos — as regras do Firestore também a exigem. Antes era preciso pô-la à mão.
             if (!superAdmin && decodedToken.email_verified && isSuperAdminEmail(decodedToken.email)) {
                 superAdmin = true;
-                await userDoc.ref.set({ superAdmin: true }, { merge: true }).catch((e) => console.error('superAdmin flag', e));
+                await adminApp.firestore().doc(`users/${decodedToken.uid}`).set({ superAdmin: true }, { merge: true }).catch((e) => console.error('superAdmin flag', e));
+                profile = { exists: true, data: { ...userData, superAdmin: true } };
+                fresh = true;
             }
+            if (fresh) userProfiles.set(decodedToken.uid, profile);
             return {
                 ...decodedToken,
                 companyId: userData?.companyId || null,
                 superAdmin,
             };
         }
-
+        if (fresh) userProfiles.set(decodedToken.uid, profile);
         return decodedToken;
     } catch (error) {
-        console.error('Error verifying Firebase ID token:', error);
+        // o token está certo, mas a base de dados não respondeu (cota esgotada, falha): não é "sessão expirada"
+        console.error('Error loading user profile for token:', error);
+        markAuthFailure(req, isQuotaError(error) ? 'quota' : 'server');
         return null;
     }
 }

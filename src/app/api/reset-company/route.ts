@@ -3,6 +3,7 @@ export const maxDuration = 60;
 
 import { NextResponse } from 'next/server';
 import { initializeAdmin, verifyIdToken } from '@/lib/firebase-admin';
+import { authFailedResponse } from '@/lib/auth-failure';
 import { removeEmployee } from '@/lib/employee-admin';
 
 /**
@@ -33,7 +34,7 @@ const LABELS: Record<string, string> = {
 
 export async function POST(req: Request) {
     const decoded = await verifyIdToken(req) as any;
-    if (!decoded) return NextResponse.json({ error: 'Sessão expirada. Entre de novo.' }, { status: 401 });
+    if (!decoded) return authFailedResponse(req);
 
     const { companyId, mode, step, includeEmployees } = await req.json().catch(() => ({}));
     if (!companyId || !['preview', 'backup', 'delete'].includes(mode)) {

@@ -2,6 +2,8 @@ export const dynamic = 'force-dynamic';
 
 import { NextResponse } from 'next/server';
 import { initializeAdmin, verifyIdToken } from '@/lib/firebase-admin';
+import { getEmployeeCached } from '@/lib/server-cache';
+import { authFailedResponse, serverErrorResponse } from '@/lib/auth-failure';
 
 /**
  * Pedidos de bar feitos pelos hóspedes (roomOrders).
@@ -13,7 +15,7 @@ type AuthOk = { decoded: { uid: string }; employeeName: string; db: FirebaseFire
 
 async function authorize(req: Request, companyId: string, level: 'read' | 'write'): Promise<{ error: NextResponse } | AuthOk> {
   const decoded = (await verifyIdToken(req)) as { uid: string; email?: string; name?: string; superAdmin?: boolean; companyId?: string } | null;
-  if (!decoded) return { error: NextResponse.json({ error: 'Sessão expirada. Por favor autentique-se novamente.' }, { status: 401 }) };
+  if (!decoded) return { error: authFailedResponse(req) };
   if (!companyId) return { error: NextResponse.json({ error: 'Identificador de empresa em falta.' }, { status: 400 }) };
   if (!decoded.superAdmin && companyId !== decoded.companyId) {
     return { error: NextResponse.json({ error: 'Acesso negado a esta empresa.' }, { status: 403 }) };
@@ -22,7 +24,7 @@ async function authorize(req: Request, companyId: string, level: 'read' | 'write
   let employeeName = decoded.name || decoded.email || 'Funcionário';
   let allowed = decoded.superAdmin === true;
   if (!allowed) {
-    const emp = await db.doc(`companies/${companyId}/employees/${decoded.uid}`).get();
+    const emp = await getEmployeeCached(db, companyId, decoded.uid);
     if (emp.exists) {
       const d = emp.data() || {};
       employeeName = (d.username as string) || employeeName;
@@ -62,7 +64,7 @@ export async function GET(req: Request) {
     return NextResponse.json({ orders });
   } catch (err) {
     console.error('Erro em GET /api/room-orders:', err);
-    return NextResponse.json({ error: 'Erro ao carregar os pedidos.' }, { status: 500 });
+    return serverErrorResponse(err, 'Erro ao carregar os pedidos.');
   }
 }
 
@@ -128,6 +130,6 @@ export async function POST(req: Request) {
     return NextResponse.json({ success: true });
   } catch (err) {
     console.error('Erro em POST /api/room-orders:', err);
-    return NextResponse.json({ error: 'Erro ao processar o pedido.' }, { status: 500 });
+    return serverErrorResponse(err, 'Erro ao processar o pedido.');
   }
 }

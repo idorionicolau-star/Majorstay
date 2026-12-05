@@ -1,12 +1,13 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { ArrowLeft, ShieldAlert, RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useInventory } from '@/context/inventory-context';
 import { formatCurrency } from '@/lib/utils';
 import { authedFetch } from '@/lib/api-client';
+import { refreshShiftStatus } from '@/hooks/use-shift-status';
 import { toast } from '@/hooks/use-toast';
 
 type Rejected = { id: string; roomName: string; total: number; items: { name: string; quantity: number }[]; reason: string; by: string; at: string };
@@ -60,7 +61,7 @@ export default function ControloPage() {
       setRemoved(json.removedConsumptions || []);
       // turnos: se falhar, o resto do controlo continua a aparecer
       try {
-        const sr = await fetch(`/api/shifts?companyId=${encodeURIComponent(companyId)}`, { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store' });
+        const sr = await fetch(`/api/shifts?companyId=${encodeURIComponent(companyId)}&full=1`, { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store' });
         const sj = await sr.json().catch(() => ({}));
         setShifts(Array.isArray(sj.recent) ? sj.recent : []);
       } catch { setShifts([]); }
@@ -81,17 +82,21 @@ export default function ControloPage() {
     load();
   }, [load]);
 
-  // Tempo real: volta a ler a cada 10 s (só com o ecrã visível) e logo que a janela volta a ficar à frente
+  // Volta a ler quando a janela volta a ficar à frente, no máximo de 2 em 2 minutos. Antes lia tudo de 10 em 10 s
+  // (centenas de registos de cada vez): com a página aberta, sozinha esgotava a cota diária do Firestore.
+  const lastLoad = useRef(Date.now());
   useEffect(() => {
     if (isGuest || !companyId || !isManager) return;
-    const tick = () => { if (document.visibilityState === 'visible') load(true); };
-    const id = setInterval(tick, 10_000);
-    document.addEventListener('visibilitychange', tick);
-    window.addEventListener('focus', tick);
+    const wake = () => {
+      if (document.visibilityState !== 'visible' || Date.now() - lastLoad.current < 120_000) return;
+      lastLoad.current = Date.now();
+      load(true);
+    };
+    document.addEventListener('visibilitychange', wake);
+    window.addEventListener('focus', wake);
     return () => {
-      clearInterval(id);
-      document.removeEventListener('visibilitychange', tick);
-      window.removeEventListener('focus', tick);
+      document.removeEventListener('visibilitychange', wake);
+      window.removeEventListener('focus', wake);
     };
   }, [load, isGuest, companyId, isManager]);
 
@@ -102,7 +107,7 @@ export default function ControloPage() {
       const r = await authedFetch('/api/shifts', 'POST', { companyId, action: 'close', shiftId, countedCash: Number(closeAmount), notes: 'Fechado pelo gerente' });
       toast({ title: 'Turno fechado', description: typeof r.difference === 'number' ? (r.difference === 0 ? 'A caixa está certa.' : `Diferença: ${formatCurrency(r.difference)} (${r.difference < 0 ? 'falta' : 'sobra'}).`) : undefined });
       setClosingId(null);
-      await load();
+      await Promise.all([load(), refreshShiftStatus(companyId)]);
     } catch (e) {
       toast({ variant: 'destructive', title: 'Não foi possível fechar o turno', description: e instanceof Error ? e.message : undefined });
     } finally {

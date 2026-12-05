@@ -2,6 +2,7 @@ export const dynamic = 'force-dynamic';
 
 import { NextResponse } from 'next/server';
 import { initializeAdmin, verifyIdToken } from '@/lib/firebase-admin';
+import { authFailedResponse } from '@/lib/auth-failure';
 import { removeEmployee } from '@/lib/employee-admin';
 import { companyMaxUsers, tierById } from '@/lib/tiers';
 
@@ -20,7 +21,7 @@ const ROLES = ['Admin', 'Employee', 'Dono'];
 
 async function authorize(req: Request, companyId: unknown) {
     const decoded = await verifyIdToken(req) as any;
-    if (!decoded) return { error: NextResponse.json({ error: 'Sessão expirada. Entre de novo.' }, { status: 401 }) };
+    if (!decoded) return { error: authFailedResponse(req) };
     if (!companyId || typeof companyId !== 'string') {
         return { error: NextResponse.json({ error: 'Dados em falta.' }, { status: 400 }) };
     }

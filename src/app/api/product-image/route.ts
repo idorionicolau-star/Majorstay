@@ -3,6 +3,7 @@ export const dynamic = 'force-dynamic';
 import { put } from '@vercel/blob';
 import { NextResponse } from 'next/server';
 import { verifyIdToken } from '@/lib/firebase-admin';
+import { authFailedResponse } from '@/lib/auth-failure';
 import { putR2, r2Config } from '@/lib/r2-storage';
 
 /**
@@ -24,7 +25,7 @@ const EXTENSIONS: Record<string, string> = {
 export async function POST(req: Request): Promise<NextResponse> {
     const decoded = (await verifyIdToken(req)) as { companyId?: string; superAdmin?: boolean } | null;
     if (!decoded) {
-        return NextResponse.json({ error: 'Sessão expirada. Por favor autentique-se novamente.' }, { status: 401 });
+        return authFailedResponse(req);
     }
 
     const form = await req.formData().catch(() => null);

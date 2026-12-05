@@ -2,6 +2,7 @@ export const dynamic = 'force-dynamic';
 
 import { NextResponse } from 'next/server';
 import { initializeAdmin, verifyIdToken } from '@/lib/firebase-admin';
+import { authFailedResponse } from '@/lib/auth-failure';
 
 /**
  * Wi-Fi do hotel (mostrado ao hóspede no QR do quarto, só depois do PIN).
@@ -10,7 +11,7 @@ import { initializeAdmin, verifyIdToken } from '@/lib/firebase-admin';
 export async function POST(req: Request) {
   try {
     const decoded = (await verifyIdToken(req)) as { uid: string; superAdmin?: boolean; companyId?: string } | null;
-    if (!decoded) return NextResponse.json({ error: 'Sessão expirada. Por favor autentique-se novamente.' }, { status: 401 });
+    if (!decoded) return authFailedResponse(req);
     const body = await req.json().catch(() => ({}));
     const companyId = String(body.companyId || '');
     if (!companyId) return NextResponse.json({ error: 'Identificador de empresa em falta.' }, { status: 400 });

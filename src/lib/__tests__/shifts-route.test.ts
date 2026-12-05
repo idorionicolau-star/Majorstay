@@ -166,3 +166,38 @@ describe('janela do turno (para os totais do turno)', () => {
     expect(typeof closed.to).toBe('string');
   });
 });
+
+describe('pedido leve vs completo (cota diária do Firestore)', () => {
+  it('o pedido normal do gerente não traz a lista de turnos nem as vendas do turno', async () => {
+    as('boss');
+    await POST(req({ companyId: C, action: 'open', openingCash: 500 }));
+    const j = await (await GET(new Request(`http://localhost/api/shifts?companyId=${C}`))).json();
+    expect(j.current).not.toBeNull();
+    expect(j.recent).toBeUndefined();
+    expect(j.current.live).toBeUndefined();
+    expect(j.window?.status).toBe('open');
+  });
+
+  it('com full=1 (Controlo, fecho do turno) o gerente recebe a lista e os totais ao vivo', async () => {
+    as('boss');
+    await POST(req({ companyId: C, action: 'open', openingCash: 500 }));
+    const j = await (await GET(new Request(`http://localhost/api/shifts?companyId=${C}&full=1`))).json();
+    expect(Array.isArray(j.recent)).toBe(true);
+    expect(j.current.live).toBeDefined();
+    expect(j.current.live.expectedCash).toBe(500);
+  });
+
+  it('funcionário com full=1 continua sem valores (contagem às cegas)', async () => {
+    as('ana');
+    await POST(req({ companyId: C, action: 'open', openingCash: 500 }));
+    const j = await (await GET(new Request(`http://localhost/api/shifts?companyId=${C}&full=1`))).json();
+    expect(j.recent).toBeUndefined();
+    expect(j.current.live).toBeUndefined();
+  });
+
+  it('sem sessão válida: 401 "Sessão expirada"', async () => {
+    mockVerify.mockResolvedValue(null);
+    const r = await GET(new Request(`http://localhost/api/shifts?companyId=${C}`));
+    expect(r.status).toBe(401);
+  });
+});
