@@ -13,6 +13,7 @@ import { audioReady, playLateAlert, playOrderAlert, playUnconfirmedAlert, stopOr
 type Order = AlertOrder & { roomName?: string };
 
 const POLL_MS = 15_000;
+const IDLE_POLL_MS = 30_000;
 const REPEAT_MS = 30_000;
 const MUTE_KEY = "majorstay.orderSound";
 
@@ -30,6 +31,7 @@ export function OrderAlertBanner() {
   const enabled = !!companyId && !ctx?.isGuest && !!ctx?.canView?.("rooms");
 
   const [orders, setOrders] = useState<Order[]>([]);
+  const hasOrders = orders.length > 0;
   const [muted, setMuted] = useState(false);
   const [ready, setReady] = useState(false);
   const seen = useRef<Set<string>>(new Set());
@@ -69,11 +71,12 @@ export function OrderAlertBanner() {
   useEffect(() => {
     if (!enabled) return;
     load();
-    const t = setInterval(() => { if (document.visibilityState === "visible") load(); }, POLL_MS);
+    // sem pedidos ativos pergunta de 30 em 30 s; com pedidos a decorrer, de 15 em 15 s (cada pergunta conta para a cota diária)
+    const t = setInterval(() => { if (document.visibilityState === "visible") load(); }, hasOrders ? POLL_MS : IDLE_POLL_MS);
     const onVis = () => { if (document.visibilityState === "visible") load(); };
     document.addEventListener("visibilitychange", onVis);
     return () => { clearInterval(t); document.removeEventListener("visibilitychange", onVis); };
-  }, [enabled, load]);
+  }, [enabled, load, hasOrders]);
 
   const counts = attentionCount(orders);
   const needs = counts.pending + counts.late > 0;

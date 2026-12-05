@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Wallet, LogIn, LogOut } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -11,13 +11,7 @@ import { authedFetch } from '@/lib/api-client';
 import { toast } from '@/hooks/use-toast';
 import { formatCurrency } from '@/lib/utils';
 import { sanitizeSchedule, slotAt, slotEnd } from '@/lib/shift-schedule';
-
-type Totals = { cash: number; mobile: number; card: number; other: number; total: number; count: number };
-type Shift = {
-  id: string; openedAt: string | null; closedAt: string | null; openingCash: number;
-  difference: number | null; expectedCash: number | null; countedCash: number | null;
-  live?: { totals: Totals; expectedCash: number };
-};
+import { fetchShiftStatus, refreshShiftStatus, useShiftStatus, type ShiftView } from '@/hooks/use-shift-status';
 
 const hhmm = (iso: string | null) => {
   const d = iso ? new Date(iso) : null;
@@ -31,50 +25,38 @@ const hhmm = (iso: string | null) => {
 export function ShiftBar() {
   const { companyId, isGuest, companyData } = useInventory();
   const schedule = sanitizeSchedule((companyData as { shiftSchedule?: unknown } | null | undefined)?.shiftSchedule);
-  const [current, setCurrent] = useState<Shift | null>(null);
-  const [lastClosed, setLastClosed] = useState<{ closedAt: string } | null>(null);
-  const [otherOpen, setOtherOpen] = useState<{ employeeName: string; openedAt: string | null } | null>(null);
-  const [loaded, setLoaded] = useState(false);
+  // Estado do turno: uma só pergunta ao servidor, partilhada com os totais e o lembrete (de 2 em 2 min, e logo
+  // ao voltar à janela ou depois de abrir/fechar). Antes, esta barra perguntava sozinha de 10 em 10 s.
+  const status = useShiftStatus();
+  const loaded = status !== undefined;
+  const current = status?.current ?? null;
+  const lastClosed = status?.lastClosed ?? null;
+  const otherOpen = status?.otherOpen ?? null;
   const [dialog, setDialog] = useState<'open' | 'close' | null>(null);
   const [amount, setAmount] = useState('');
   const [notes, setNotes] = useState('');
   const [busy, setBusy] = useState(false);
   const [openTabs, setOpenTabs] = useState(0);
+  // totais ao vivo do turno (só o gerente recebe): pedidos só ao abrir a janela de fecho
+  const [closeLive, setCloseLive] = useState<ShiftView['live'] | null>(null);
 
-  const load = useCallback(async () => {
-    if (isGuest || !companyId) return;
-    try {
-      const { getAuth } = await import('firebase/auth');
-      const token = await getAuth().currentUser?.getIdToken();
-      if (!token) return;
-      const res = await fetch(`/api/shifts?companyId=${encodeURIComponent(companyId)}`, { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store' });
-      if (!res.ok) return;
-      const json = await res.json();
-      setCurrent(json.current || null);
-      setLastClosed(json.lastClosed || null);
-      setOtherOpen(json.otherOpen || null);
-      setLoaded(true);
-      try { const t = await authedFetch('/api/tabs', 'POST', { companyId, action: 'list' }); setOpenTabs((t.tabs || []).length); } catch { setOpenTabs(0); }
-    } catch {
-      /* sem ligação: tenta na próxima vez */
-    }
-  }, [companyId, isGuest]);
-
-  useEffect(() => { load(); }, [load]);
-
-  // Tempo real: o turno do colega (aberto ou fechado) aparece em segundos, sem recarregar a página
+  // contas abertas do bar: sempre que o estado do turno é atualizado (não a cada 10 s)
   useEffect(() => {
-    if (isGuest || !companyId) return;
-    const tick = () => { if (document.visibilityState === 'visible' && !dialog) load(); };
-    const id = setInterval(tick, 10_000);
-    document.addEventListener('visibilitychange', tick);
-    window.addEventListener('focus', tick);
-    return () => {
-      clearInterval(id);
-      document.removeEventListener('visibilitychange', tick);
-      window.removeEventListener('focus', tick);
-    };
-  }, [load, isGuest, companyId, dialog]);
+    if (isGuest || !companyId || !loaded) return;
+    let alive = true;
+    authedFetch('/api/tabs', 'POST', { companyId, action: 'list' })
+      .then((t) => { if (alive) setOpenTabs((t.tabs || []).length); })
+      .catch(() => { if (alive) setOpenTabs(0); });
+    return () => { alive = false; };
+  }, [status, isGuest, companyId, loaded]);
+
+  // janela de fecho aberta: pede os totais ao vivo uma vez
+  useEffect(() => {
+    if (dialog !== 'close' || !companyId) { setCloseLive(null); return; }
+    let alive = true;
+    fetchShiftStatus(companyId, true).then((full) => { if (alive) setCloseLive(full?.current?.live ?? null); }).catch(() => {});
+    return () => { alive = false; };
+  }, [dialog, companyId]);
 
   if (isGuest || !companyId || !loaded) return null;
 
@@ -88,7 +70,7 @@ export function ShiftBar() {
   const justClosed = sinceClosedMs >= 0 && sinceClosedMs < 2 * 3600_000; // acabou de fechar: abrir é um turno novo
   const canOpen = !current && !otherOpen && !(sinceClosedMs >= 0 && sinceClosedMs < 12 * 3600_000);
   const counted = Number(amount);
-  const live = current?.live;
+  const live = closeLive;
   const diff = live && amount !== '' && Number.isFinite(counted) ? counted - live.expectedCash : null;
 
   const submit = async () => {
@@ -111,7 +93,7 @@ export function ShiftBar() {
         });
       }
       setDialog(null); setAmount(''); setNotes('');
-      await load();
+      await refreshShiftStatus(companyId);
     } catch (e) {
       toast({ variant: 'destructive', title: 'Não foi possível guardar o turno', description: e instanceof Error ? e.message : undefined });
     } finally {

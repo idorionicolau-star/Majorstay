@@ -3,6 +3,7 @@ export const maxDuration = 60;
 
 import { NextResponse } from 'next/server';
 import { initializeAdmin, verifyIdToken } from '@/lib/firebase-admin';
+import { authFailedResponse } from '@/lib/auth-failure';
 
 /**
  * Arranque oficial: apaga os registos criados antes de hoje (uma só vez por empresa).
@@ -24,7 +25,7 @@ const PER_CALL = 2500; // apaga por partes para não passar o tempo limite do se
 
 export async function POST(req: Request) {
     const decoded = await verifyIdToken(req) as any;
-    if (!decoded) return NextResponse.json({ error: 'Sessão expirada. Entre de novo.' }, { status: 401 });
+    if (!decoded) return authFailedResponse(req);
 
     const { companyId, cutoff, mode, includeProducts } = await req.json().catch(() => ({}));
     if (!companyId || !cutoff || !['preview', 'backup', 'delete'].includes(mode)) {

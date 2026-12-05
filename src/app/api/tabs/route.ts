@@ -2,6 +2,8 @@ export const dynamic = 'force-dynamic';
 
 import { NextResponse } from 'next/server';
 import { initializeAdmin, verifyIdToken } from '@/lib/firebase-admin';
+import { getEmployeeCached } from '@/lib/server-cache';
+import { authFailedResponse, isQuotaError, serverErrorResponse } from '@/lib/auth-failure';
 import { nextGuideNumber } from '@/lib/sale-plan';
 import { cleanClientName, tabTotal, type TabItem } from '@/lib/tabs';
 import { isKitchenProduct, KITCHEN_ENABLED } from '@/lib/features';
@@ -27,7 +29,7 @@ export async function POST(req: Request) {
     const body = await req.json().catch(() => ({}));
     const { companyId, action } = body;
     const decoded = (await verifyIdToken(req)) as { uid: string; name?: string; email?: string; superAdmin?: boolean; companyId?: string } | null;
-    if (!decoded) return NextResponse.json({ error: 'Sessão expirada. Por favor autentique-se novamente.' }, { status: 401 });
+    if (!decoded) return authFailedResponse(req);
     if (!companyId || typeof companyId !== 'string') return NextResponse.json({ error: 'Identificador de empresa em falta.' }, { status: 400 });
     if (!decoded.superAdmin && companyId !== decoded.companyId) return NextResponse.json({ error: 'Acesso negado a esta empresa.' }, { status: 403 });
 
@@ -37,7 +39,7 @@ export async function POST(req: Request) {
     let canView = decoded.superAdmin === true;
     let canWrite = canView;
     if (!canView) {
-      const emp = await db.doc(`companies/${companyId}/employees/${decoded.uid}`).get();
+      const emp = await getEmployeeCached(db, companyId, decoded.uid);
       const d = emp.exists ? emp.data() || {} : {};
       name = (d.username as string) || name;
       const perm = d.permissions?.sales;
@@ -258,6 +260,7 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: 'Ação inválida.' }, { status: 400 });
   } catch (err: any) {
     console.error('Erro nas contas abertas:', err);
+    if (isQuotaError(err)) return serverErrorResponse(err, '');
     return NextResponse.json({ error: err?.message || 'Não foi possível processar a conta.' }, { status: 400 });
   }
 }

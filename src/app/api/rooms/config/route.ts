@@ -2,6 +2,7 @@ export const dynamic = 'force-dynamic';
 
 import { NextResponse } from 'next/server';
 import { initializeAdmin, verifyIdToken } from '@/lib/firebase-admin';
+import { authFailedResponse } from '@/lib/auth-failure';
 import { companyMaxRooms } from '@/lib/tiers';
 import { diffRoomConfig, sanitizeRoomConfig } from '@/lib/room-config';
 import { subscriptionBlocked } from '@/lib/stay-checkin';
@@ -17,7 +18,7 @@ export async function POST(req: Request) {
     const { companyId, action, roomId } = body;
 
     const decoded = (await verifyIdToken(req)) as any;
-    if (!decoded) return NextResponse.json({ error: 'Sessão expirada. Por favor autentique-se novamente.' }, { status: 401 });
+    if (!decoded) return authFailedResponse(req);
     if (!companyId || typeof companyId !== 'string') return NextResponse.json({ error: 'Identificador de empresa em falta.' }, { status: 400 });
     if (!decoded.superAdmin && companyId !== decoded.companyId) return NextResponse.json({ error: 'Acesso negado a esta empresa.' }, { status: 403 });
     if (action !== 'create' && action !== 'update') return NextResponse.json({ error: 'Ação inválida.' }, { status: 400 });
@@ -115,7 +116,7 @@ export async function GET(req: Request) {
   try {
     const companyId = new URL(req.url).searchParams.get('companyId') || '';
     const decoded = (await verifyIdToken(req)) as any;
-    if (!decoded) return NextResponse.json({ error: 'Sessão expirada. Por favor autentique-se novamente.' }, { status: 401 });
+    if (!decoded) return authFailedResponse(req);
     if (!companyId) return NextResponse.json({ error: 'Identificador de empresa em falta.' }, { status: 400 });
     if (!decoded.superAdmin && companyId !== decoded.companyId) return NextResponse.json({ error: 'Acesso negado a esta empresa.' }, { status: 403 });
 
@@ -127,7 +128,7 @@ export async function GET(req: Request) {
     }
     if (!allowed) return NextResponse.json({ error: 'Só o administrador ou o dono pode ver estas alterações.' }, { status: 403 });
 
-    const snap = await db.collection(`companies/${companyId}/hospitalityAudit`).orderBy('timestamp', 'desc').limit(200).get();
+    const snap = await db.collection(`companies/${companyId}/hospitalityAudit`).orderBy('timestamp', 'desc').limit(100).get();
     const iso = (t: any) => (t && typeof t.toDate === 'function' ? t.toDate().toISOString() : typeof t === 'string' ? t : '');
     const changes = snap.docs
       .map((d) => ({ id: d.id, ...(d.data() as Record<string, any>) }) as Record<string, any>)

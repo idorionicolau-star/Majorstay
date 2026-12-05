@@ -3,6 +3,8 @@ export const dynamic = 'force-dynamic';
 import { validateDiscount } from '@/lib/discount';
 import { NextResponse } from 'next/server';
 import { initializeAdmin, verifyIdToken } from '@/lib/firebase-admin';
+import { getEmployeeCached } from '@/lib/server-cache';
+import { authFailedResponse, isQuotaError, serverErrorResponse } from '@/lib/auth-failure';
 import { buildQuote, priceChanged, stayPricingAt } from '@/lib/checkout-pricing';
 import { nextGuideNumber } from '@/lib/sale-plan';
 import type { Sale } from '@/lib/types';
@@ -21,7 +23,7 @@ import type { Sale } from '@/lib/types';
 async function authorizeUser(req: Request, companyId: string) {
   const decoded = (await verifyIdToken(req)) as any;
   if (!decoded) {
-    return { error: NextResponse.json({ error: 'Sessão expirada. Por favor autentique-se novamente.' }, { status: 401 }) };
+    return { error: authFailedResponse(req) };
   }
   if (!companyId || typeof companyId !== 'string') {
     return { error: NextResponse.json({ error: 'Identificador de empresa em falta.' }, { status: 400 }) };
@@ -37,7 +39,7 @@ async function authorizeUser(req: Request, companyId: string) {
   let isAuthorized = decoded.superAdmin === true;
 
   if (!isAuthorized) {
-    const employeeDoc = await db.doc(`companies/${companyId}/employees/${decoded.uid}`).get();
+    const employeeDoc = await getEmployeeCached(db, companyId, decoded.uid);
     if (employeeDoc.exists) {
       const empData = employeeDoc.data() || {};
       employeeName = empData.username || employeeName;
@@ -257,6 +259,7 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: err.message, code: 'PRICE_CHANGED', quote: err.quote, serverTotal: err.serverTotal }, { status: 409 });
     }
     console.error('Erro no checkout de estadia:', err);
+    if (isQuotaError(err)) return serverErrorResponse(err, '');
     return NextResponse.json(
       { error: err.message || 'Ocorreu um erro ao processar o check-out.' },
       { status: 400 }
