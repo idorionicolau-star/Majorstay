@@ -17,8 +17,15 @@ import { itemsSummary, saleLines } from '@/lib/sale-summary';
 
 const PAYMENTS = ['Numerário', 'M-Pesa', 'e-Mola', 'Transferência', 'POS / Cartão'];
 
-/** Contas abertas: o cliente consome e paga no fim (ou passa a conta para o quarto). */
-export function OpenTabs() {
+type KitchenItem = { id: string; name: string; price: number; available: number };
+
+/**
+ * Contas abertas: o cliente consome e paga no fim (ou passa a conta para o quarto).
+ * As mesmas contas servem o Lounge (bebidas) e a Cozinha (pratos): quem come e bebe paga uma vez.
+ * Na Cozinha (`kitchenItems`), a lista para lançar mostra as porções; `onChanged` avisa quando o stock mudou.
+ */
+export function OpenTabs({ kitchenItems, onChanged }: { kitchenItems?: KitchenItem[]; onChanged?: () => void } = {}) {
+  const kitchen = Array.isArray(kitchenItems);
   const { companyId, products, isGuest, triggerEmailAlert, user } = useInventory();
   const { openStays } = useRooms();
   const [tabs, setTabs] = useState<Tab[]>([]);
@@ -44,10 +51,16 @@ export function OpenTabs() {
   const active = tabs.find((t) => t.id === activeId) || null;
   const list = useMemo(() => {
     const q = normalizeString(search);
+    if (kitchen) {
+      return (kitchenItems || [])
+        .filter((d) => !q || normalizeString(d.name).includes(q))
+        .slice(0, 40)
+        .map((d) => ({ id: `dish:${d.id}`, name: d.name, price: d.price, stock: d.available }));
+    }
     return products
       .filter((p) => !p.deletedAt && !isKitchenProduct(p) && (Number(p.price) || 0) > 0 && (!q || normalizeString(p.name).includes(q)))
       .slice(0, 30);
-  }, [products, search]);
+  }, [products, search, kitchen, kitchenItems]);
 
   if (isGuest || !companyId) return null;
 
@@ -57,6 +70,7 @@ export function OpenTabs() {
       const r = await authedFetch('/api/tabs', 'POST', { companyId, ...body });
       if (ok) toast({ title: ok });
       await load();
+      onChanged?.();
       return r;
     } catch (e) {
       toast({ variant: 'destructive', title: 'Não foi possível', description: e instanceof Error ? e.message : undefined });
@@ -72,6 +86,7 @@ export function OpenTabs() {
     try {
       const r = await authedFetch('/api/tabs', 'POST', { companyId, tabId, ...body });
       if (Array.isArray(r.items)) setTabs((prev) => prev.map((t) => (t.id === tabId ? { ...t, items: r.items } : t)));
+      onChanged?.();
     } catch (e) {
       toast({ variant: 'destructive', title: 'Não foi possível', description: e instanceof Error ? e.message : undefined });
       await load();
@@ -147,13 +162,13 @@ export function OpenTabs() {
                   ))}
                   <div className="flex justify-between border-t pt-1 font-bold"><span>Total</span><span>{formatCurrency(tabTotal(active.items))}</span></div>
                 </div>
-                <Input placeholder="Procurar produto…" value={search} onChange={(e) => setSearch(e.target.value)} className="h-11 rounded-2xl" />
+                <Input placeholder={kitchen ? 'Procurar prato…' : 'Procurar produto…'} value={search} onChange={(e) => setSearch(e.target.value)} className="h-11 rounded-2xl" />
                 <div className="grid grid-cols-2 gap-2">
                   {list.map((p) => (
                     <button key={p.id} disabled={(Number(p.stock) || 0) < 1} onClick={() => { if (p.id) addOne(active.id, { id: p.id, name: p.name, price: p.price }); }}
                       className="rounded-xl border border-slate-200 dark:border-slate-700 p-2 text-left text-xs disabled:opacity-40 active:scale-95">
                       <div className="font-semibold truncate">{p.name}</div>
-                      <div className="text-slate-500">{formatCurrency(Number(p.price) || 0)} · stock {Number(p.stock) || 0}</div>
+                      <div className="text-slate-500">{formatCurrency(Number(p.price) || 0)} · {kitchen ? `saem ${Number(p.stock) || 0}` : `stock ${Number(p.stock) || 0}`}</div>
                     </button>
                   ))}
                 </div>

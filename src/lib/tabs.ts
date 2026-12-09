@@ -11,6 +11,10 @@ export type TabItem = {
   unitCost?: number;
   addedAt: string;
   addedByName: string;
+  /** Cozinha: alimento, porção e quanto saiu do stock (volta se o item for retirado) */
+  dishId?: string;
+  portionId?: string;
+  kitchenDeduct?: number;
 };
 
 export type Tab = {
