@@ -7,6 +7,7 @@ import { authFailedResponse, isQuotaError, serverErrorResponse } from '@/lib/aut
 import { nextGuideNumber } from '@/lib/sale-plan';
 import { cleanClientName, tabTotal, type TabItem } from '@/lib/tabs';
 import { isKitchenProduct, KITCHEN_ENABLED } from '@/lib/features';
+import { dishIdOf, dishRef, findPortion, foodFields, isDishRef, normalizeFood, portionIdOf, portionLabel, portionsLeft, round3 } from '@/lib/dishes';
 
 /**
  * Contas abertas do Lounge & Bar (companies/{c}/tabs).
@@ -19,6 +20,9 @@ import { isKitchenProduct, KITCHEN_ENABLED } from '@/lib/features';
  *   close  { tabId, paymentMethod }       → cobra: cria as vendas no caixa
  *   toRoom { tabId, stayId }              → passa os itens para a conta de um quarto
  *   cancel { tabId }                      → apaga uma conta sem itens
+ *   quickSale { items: [{ productId, quantity }], paymentMethod, clientName? } → venda da cozinha paga logo (sem conta)
+ * Pratos da cozinha: productId "dish:<alimento>:<porção>" — preço da porção e desconto no stock do alimento
+ * (ex.: meio frango tira 0,5); retirar ou "menos 1" devolve. Cada movimento fica em kitchenMoves.
  * Precisa de Vendas (escrita) ou Admin; ver a lista também aceita Vendas (leitura) ou Dono.
  */
 const PAYMENTS = ['Numerário', 'M-Pesa', 'e-Mola', 'POS / Cartão', 'Transferência', 'Dinheiro', 'Cartão', 'Ponto24'];
@@ -70,6 +74,76 @@ export async function POST(req: Request) {
       return NextResponse.json({ success: true, id: ref.id });
     }
 
+    if (action === 'quickSale') {
+      // Venda da cozinha paga logo, sem conta aberta: preço e stock do servidor, vendas no caixa como as outras
+      const paymentMethod = String(body.paymentMethod || '');
+      if (!PAYMENTS.includes(paymentMethod)) return NextResponse.json({ error: 'Escolha a forma de pagamento.' }, { status: 400 });
+      const lines = (Array.isArray(body.items) ? body.items : []).map((l: any) => ({ productId: String(l?.productId || ''), quantity: l?.quantity }));
+      if (lines.length === 0 || lines.length > 30) return NextResponse.json({ error: 'Escolha o que vai vender.' }, { status: 400 });
+      for (const l of lines) {
+        if (!isDishRef(l.productId)) return NextResponse.json({ error: 'Aqui só se vendem pratos da cozinha.' }, { status: 400 });
+        if (!Number.isInteger(l.quantity) || l.quantity < 1 || l.quantity > 100) return NextResponse.json({ error: 'Quantidade inválida (1 a 100).' }, { status: 400 });
+      }
+      const clientName = cleanClientName(body.clientName) || 'Consumidor Final (Balcão)';
+      const companyRef = db.doc(`companies/${companyId}`);
+      const foodIds: string[] = Array.from(new Set(lines.map((l: { productId: string }) => dishIdOf(l.productId))));
+      const result = await db.runTransaction(async (tx) => {
+        const companySnap = await tx.get(companyRef);
+        const foodSnaps = await Promise.all(foodIds.map((id) => tx.get(db.doc(`companies/${companyId}/dishes/${id}`))));
+        const foods = new Map(foodIds.map((id, i) => [id, foodSnaps[i].exists ? normalizeFood(id, foodSnaps[i].data()) : null]));
+        const left = new Map(foodIds.map((id) => [id, foods.get(id)?.stock ?? 0]));
+        const sold: { food: NonNullable<ReturnType<typeof normalizeFood>>; label: string; quantity: number; price: number; need: number; ref: string }[] = [];
+        for (const l of lines) {
+          const food = foods.get(dishIdOf(l.productId));
+          const portion = food ? findPortion(food, portionIdOf(l.productId)) : null;
+          if (!food || !portion) throw new Error('Um dos pratos já não está disponível. Atualize a página.');
+          const label = portionLabel(food, portion);
+          const need = round3(l.quantity * portion.deduct);
+          const have = left.get(food.id) || 0;
+          if (need > have + 1e-9) throw new Error(`"${label}": só há ${portionsLeft(have, portion)} disponível(is).`);
+          left.set(food.id, round3(have - need));
+          sold.push({ food, label, quantity: l.quantity, price: portion.price, need, ref: dishRef(food.id, portion.id) });
+        }
+        const { guideNumber, saleCounter, numberingUpdate } = nextGuideNumber(companySnap.exists ? companySnap.data() || {} : {}, 'Venda a Dinheiro');
+        const at = new Date();
+        for (const s of sold) {
+          const total = round2(s.price * s.quantity);
+          tx.set(db.collection(`companies/${companyId}/sales`).doc(), {
+            date: at.toISOString(), productId: s.ref, productName: s.label, quantity: s.quantity, unit: 'un', unitPrice: s.price,
+            subtotal: total, totalValue: total, amountPaid: total, soldBy: name, guideNumber, location: 'Cozinha', status: 'Pago',
+            documentType: 'Venda a Dinheiro', clientName, paymentMethod, notes: 'Cozinha — venda ao balcão',
+            kitchenFoodId: s.food.id, kitchenDeduct: s.need, timestamp: admin.firestore.FieldValue.serverTimestamp(),
+          });
+          tx.set(db.collection(`companies/${companyId}/kitchenMoves`).doc(), {
+            foodId: s.food.id, foodName: s.food.name, unit: s.food.unit, type: 'sale', qty: s.need, portionName: s.label, quantity: s.quantity,
+            amount: total, where: 'balcão', guideNumber, by: decoded.uid, byName: name, at: at.toISOString(),
+          });
+        }
+        left.forEach((stock, id) => {
+          const food = foods.get(id);
+          tx.set(db.doc(`companies/${companyId}/dishes/${id}`), { ...(food?.legacy ? foodFields(food) : {}), stock, v: 2, updatedAt: now() }, { merge: true });
+        });
+        tx.update(companyRef, { saleCounter, ...numberingUpdate });
+        return { guideNumber, total: round2(sold.reduce((t, s) => t + s.price * s.quantity, 0)), lines: sold.map((s) => ({ productName: s.label, quantity: s.quantity, totalPrice: round2(s.price * s.quantity) })) };
+      });
+      return NextResponse.json({ success: true, ...result });
+    }
+
+    // Cozinha: devolve ao stock do alimento o que um item da conta tinha tirado (leitura antes das escritas)
+    const kitchenReturn = async (tx: FirebaseFirestore.Transaction, item: TabItem, back: number, quantity: number, reason: string) => {
+      if (!item.dishId || !(back > 0)) return;
+      const foodRef = db.doc(`companies/${companyId}/dishes/${item.dishId}`);
+      const snap = await tx.get(foodRef);
+      const food = snap.exists ? normalizeFood(item.dishId, snap.data()) : null;
+      if (!food) return;
+      const stockAfter = round3(food.stock + back);
+      tx.set(foodRef, { ...(food.legacy ? foodFields(food) : {}), stock: stockAfter, v: 2, updatedAt: now() }, { merge: true });
+      tx.set(db.collection(`companies/${companyId}/kitchenMoves`).doc(), {
+        foodId: food.id, foodName: food.name, unit: food.unit, type: 'return', qty: back, stockAfter,
+        portionName: item.productName, quantity, reason, by: decoded.uid, byName: name, at: now(),
+      });
+    };
+
     const tabId = String(body.tabId || '');
     if (!tabId) return NextResponse.json({ error: 'Conta em falta.' }, { status: 400 });
     const tabRef = col.doc(tabId);
@@ -88,8 +162,46 @@ export async function POST(req: Request) {
       if (!Number.isInteger(quantity) || quantity < 1 || quantity > 100) return NextResponse.json({ error: 'Quantidade inválida (1 a 100).' }, { status: 400 });
       const productId = String(body.productId || '');
       if (!productId) return NextResponse.json({ error: 'Produto em falta.' }, { status: 400 });
-      const prodRef = db.doc(`companies/${companyId}/products/${productId}`);
       let resultItems: TabItem[] = [];
+      if (isDishRef(productId)) {
+        // Cozinha: preço da porção e desconto no stock do alimento, já ao lançar (como o bar)
+        const foodId = dishIdOf(productId);
+        const foodRef = db.doc(`companies/${companyId}/dishes/${foodId}`);
+        await db.runTransaction(async (tx) => {
+          const tabSnap = await tx.get(tabRef);
+          const foodSnap = await tx.get(foodRef);
+          if (!tabSnap.exists || tabSnap.data()?.status !== 'open') throw new Error('Esta conta já não está aberta.');
+          const food = foodSnap.exists ? normalizeFood(foodId, foodSnap.data()) : null;
+          const portion = food ? findPortion(food, portionIdOf(productId)) : null;
+          if (!food || !portion) throw new Error('Este prato já não está disponível. Atualize a página.');
+          const label = portionLabel(food, portion);
+          const need = round3(quantity * portion.deduct);
+          if (need > food.stock + 1e-9) throw new Error(`"${label}": só há ${portionsLeft(food.stock, portion)} disponível(is).`);
+          const stockAfter = round3(food.stock - need);
+          const ref = dishRef(food.id, portion.id);
+          const items: TabItem[] = Array.isArray(tabSnap.data()?.items) ? tabSnap.data()!.items : [];
+          const same = items.find((i) => i.productId === ref && i.unitPrice === portion.price);
+          const item: TabItem = {
+            id: `ti-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            productId: ref, productName: label, quantity, unitPrice: portion.price, totalPrice: round2(portion.price * quantity),
+            unit: 'un', location: 'Cozinha', dishId: food.id, portionId: portion.id, kitchenDeduct: need,
+            addedAt: now(), addedByName: name,
+          };
+          tx.set(foodRef, { ...(food.legacy ? foodFields(food) : {}), stock: stockAfter, v: 2, updatedAt: now() }, { merge: true });
+          tx.set(db.collection(`companies/${companyId}/kitchenMoves`).doc(), {
+            foodId: food.id, foodName: food.name, unit: food.unit, type: 'sale', qty: need, stockAfter,
+            portionName: label, quantity, amount: round2(portion.price * quantity), where: 'conta', tabId, clientName: tabSnap.data()?.clientName || '',
+            by: decoded.uid, byName: name, at: now(),
+          });
+          const nextItems = same
+            ? items.map((i) => (i.id === same.id ? { ...i, quantity: i.quantity + quantity, totalPrice: round2((i.quantity + quantity) * i.unitPrice), kitchenDeduct: round3((Number(i.kitchenDeduct) || 0) + need) } : i))
+            : [...items, item];
+          tx.update(tabRef, { items: nextItems, updatedAt: now() });
+          resultItems = nextItems;
+        });
+        return NextResponse.json({ success: true, items: resultItems });
+      }
+      const prodRef = db.doc(`companies/${companyId}/products/${productId}`);
       await db.runTransaction(async (tx) => {
         const tabSnap = await tx.get(tabRef);
         const prodSnap = await tx.get(prodRef);
@@ -139,6 +251,14 @@ export async function POST(req: Request) {
         const item = items.find((i) => i.id === body.itemId);
         if (!item) throw new Error('Item não encontrado.');
         if (item.quantity <= 1) throw new Error('Para retirar o último, use o lixo e indique o motivo.');
+        if (item.dishId) {
+          // Cozinha: devolve ao stock o que 1 porção tinha tirado
+          const back = round3((Number(item.kitchenDeduct) || 0) / item.quantity);
+          await kitchenReturn(tx, item, back, 1, `Menos 1 na conta de ${tabSnap.data()?.clientName}`);
+          resultItems = items.map((i) => (i.id === item.id ? { ...i, quantity: i.quantity - 1, totalPrice: round2((i.quantity - 1) * i.unitPrice), kitchenDeduct: round3((Number(i.kitchenDeduct) || 0) - back) } : i));
+          tx.update(tabRef, { items: resultItems, updatedAt: now() });
+          return;
+        }
         const prodRef = db.doc(`companies/${companyId}/products/${item.productId}`);
         const prodSnap = await tx.get(prodRef);
         if (prodSnap.exists) {
@@ -163,6 +283,11 @@ export async function POST(req: Request) {
         const items: TabItem[] = tabSnap.data()?.items || [];
         const item = items.find((i) => i.id === body.itemId);
         if (!item) throw new Error('Item não encontrado.');
+        if (item.dishId) {
+          await kitchenReturn(tx, item, Number(item.kitchenDeduct) || 0, item.quantity, `Item retirado da conta de ${tabSnap.data()?.clientName}: ${reason}`);
+          tx.update(tabRef, { items: items.filter((i) => i.id !== item.id), updatedAt: now() });
+          return;
+        }
         const prodRef = db.doc(`companies/${companyId}/products/${item.productId}`);
         const prodSnap = await tx.get(prodRef);
         if (prodSnap.exists) {
@@ -211,6 +336,7 @@ export async function POST(req: Request) {
             paymentMethod,
             notes: `Conta aberta (${t.clientName}) — lançado por ${it.addedByName}`,
             transactionId: `tab-${tabId}`,
+            ...(it.dishId ? { kitchenFoodId: it.dishId, kitchenDeduct: Number(it.kitchenDeduct) || 0 } : {}),
             timestamp: admin.firestore.FieldValue.serverTimestamp(),
           });
           void idx;
@@ -237,7 +363,9 @@ export async function POST(req: Request) {
         if (items.length === 0) throw new Error('A conta está vazia.');
         const moved = items.map((it, i) => ({
           id: `cons-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`,
-          productId: it.productId,
+          ...(it.dishId
+            ? { dishId: it.dishId, ...(it.portionId ? { portionId: it.portionId } : {}), kitchenDeduct: Number(it.kitchenDeduct) || 0 }
+            : { productId: it.productId }),
           productName: it.productName,
           quantity: it.quantity,
           unitPrice: it.unitPrice,
