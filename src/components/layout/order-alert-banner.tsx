@@ -1,9 +1,10 @@
 "use client";
 
 import { nowMs } from '@/lib/server-time';
-import { useCallback, useContext, useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { useActiveRoomOrders } from "@/hooks/use-room-orders";
 import { BellRing, Volume2, VolumeX } from "lucide-react";
 import { InventoryContext } from "@/context/inventory-context";
 import { authedFetch } from "@/lib/api-client";
@@ -12,8 +13,7 @@ import { audioReady, playLateAlert, playOrderAlert, playUnconfirmedAlert, stopOr
 
 type Order = AlertOrder & { roomName?: string };
 
-const POLL_MS = 15_000;
-const IDLE_POLL_MS = 30_000;
+const NO_ORDERS: Order[] = [];
 const REPEAT_MS = 30_000;
 const MUTE_KEY = "majorstay.orderSound";
 
@@ -30,8 +30,8 @@ export function OrderAlertBanner() {
   const companyId = ctx?.companyId;
   const enabled = !!companyId && !ctx?.isGuest && !!ctx?.canView?.("rooms");
 
-  const [orders, setOrders] = useState<Order[]>([]);
-  const hasOrders = orders.length > 0;
+  // mesma pergunta partilhada que a lista da receção e o ecrã da cozinha (não pergunta por conta própria)
+  const orders: Order[] = useActiveRoomOrders(enabled) ?? NO_ORDERS;
   const [muted, setMuted] = useState(false);
   const [ready, setReady] = useState(false);
   const seen = useRef<Set<string>>(new Set());
@@ -55,28 +55,6 @@ export function OrderAlertBanner() {
     return () => { window.removeEventListener("pointerdown", arm); window.removeEventListener("keydown", arm); };
   }, [enabled]);
 
-  const load = useCallback(async () => {
-    if (!enabled || !companyId) return;
-    try {
-      const { getAuth } = await import("firebase/auth");
-      const token = await getAuth().currentUser?.getIdToken();
-      if (!token) return;
-      const res = await fetch(`/api/room-orders?companyId=${encodeURIComponent(companyId)}&status=active`, { headers: { Authorization: `Bearer ${token}` }, cache: "no-store" });
-      if (!res.ok) return;
-      const json = await res.json();
-      setOrders(Array.isArray(json.orders) ? json.orders : []);
-    } catch { /* sem ligação: tenta no próximo ciclo */ }
-  }, [enabled, companyId]);
-
-  useEffect(() => {
-    if (!enabled) return;
-    load();
-    // sem pedidos ativos pergunta de 30 em 30 s; com pedidos a decorrer, de 15 em 15 s (cada pergunta conta para a cota diária)
-    const t = setInterval(() => { if (document.visibilityState === "visible") load(); }, hasOrders ? POLL_MS : IDLE_POLL_MS);
-    const onVis = () => { if (document.visibilityState === "visible") load(); };
-    document.addEventListener("visibilitychange", onVis);
-    return () => { clearInterval(t); document.removeEventListener("visibilitychange", onVis); };
-  }, [enabled, load, hasOrders]);
 
   const counts = attentionCount(orders);
   const needs = counts.pending + counts.late > 0;

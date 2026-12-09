@@ -10,6 +10,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { useDishes } from '@/hooks/use-dishes';
 import { useInventory } from '@/context/inventory-context';
 import { KitchenSell } from '@/components/kitchen/kitchen-sell';
+import { KitchenOrders, useKitchenOrdersCount } from '@/components/kitchen/kitchen-orders';
 import { formatCurrency } from '@/lib/utils';
 import { toast } from '@/hooks/use-toast';
 import {
@@ -41,9 +42,11 @@ export default function CozinhaPage() {
   const { foods, dishes, canManage, canStock, loading, act, reload } = useDishes();
   const { canEdit } = useInventory();
   const canSellHere = canEdit('sales') || canEdit('rooms');
-  // Vender (porções, cobrar, quarto, contas abertas) ou Stock (alimentos, entradas, quebras)
-  const [view, setView] = useState<'vender' | 'stock'>('vender');
+  // Vender (porções, cobrar, quarto, contas abertas), Pedidos (dos quartos, com comida) ou Stock (alimentos, entradas, quebras)
+  const [view, setView] = useState<'vender' | 'pedidos' | 'stock'>('vender');
   const showSell = view === 'vender' && canSellHere;
+  const showOrders = view === 'pedidos' && canSellHere;
+  const ordersCount = useKitchenOrdersCount();
   const [busy, setBusy] = useState(false);
 
   // editor do alimento (administrador)
@@ -140,17 +143,17 @@ export default function CozinhaPage() {
           <h1 className="text-xl font-extrabold flex items-center gap-2"><ChefHat className="h-5 w-5" /> Cozinha</h1>
           <p className="text-xs text-muted-foreground">Os alimentos, as porções em que saem e o que há em stock. Cada venda desconta sozinha (ex.: meio frango tira 0,5).</p>
         </div>
-        {canManage && !showSell && (
+        {canManage && view === 'stock' && (
           <Button onClick={() => openEditor('new')} className="rounded-full shrink-0"><Plus className="h-4 w-4 mr-1" /> Novo alimento</Button>
         )}
       </div>
 
       {canSellHere && (
-        <div role="tablist" className="grid grid-cols-2 gap-1 rounded-full bg-muted p-1">
-          {(['vender', 'stock'] as const).map((v) => (
+        <div role="tablist" className="grid grid-cols-3 gap-1 rounded-full bg-muted p-1">
+          {(['vender', 'pedidos', 'stock'] as const).map((v) => (
             <button key={v} role="tab" aria-selected={view === v} onClick={() => setView(v)}
               className={`h-10 rounded-full text-sm font-bold ${view === v ? 'bg-background shadow-sm' : 'text-muted-foreground'}`}>
-              {v === 'vender' ? 'Vender' : 'Stock'}
+              {v === 'vender' ? 'Vender' : v === 'pedidos' ? `Pedidos${ordersCount ? ` (${ordersCount})` : ''}` : 'Stock'}
             </button>
           ))}
         </div>
@@ -164,8 +167,9 @@ export default function CozinhaPage() {
       )}
 
       {showSell && <KitchenSell dishes={dishes} onChanged={reload} />}
+      {showOrders && <KitchenOrders onChanged={reload} />}
 
-      {!showSell && <>
+      {!showSell && !showOrders && <>
       {loading && foods.length === 0 ? <p className="text-sm text-muted-foreground">A carregar...</p> : null}
       {!loading && foods.length === 0 && (
         <p className="text-sm text-muted-foreground">Ainda não há alimentos. {canManage ? 'Crie o primeiro em "Novo alimento" (ex.: Frango, com Inteiro, Meio e Dose).' : 'O administrador cria os alimentos e os preços.'}</p>

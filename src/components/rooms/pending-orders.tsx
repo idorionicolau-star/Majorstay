@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Wine, Check, X, Clock, PackageCheck } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -10,21 +10,9 @@ import { toast } from '@/hooks/use-toast';
 import { formatCurrency, cn } from '@/lib/utils';
 import { ETA_CHOICES, minutesLeft, orderUrgency } from '@/lib/order-alert';
 import { stopOrderAlert } from '@/lib/beep';
+import { refreshRoomOrders, useActiveRoomOrders, type RoomOrder } from '@/hooks/use-room-orders';
 
-type OrderLine = { productId: string; productName: string; quantity: number; unitPrice: number; totalPrice: number; notes?: string; weightKg?: number };
-type PendingOrder = {
-  id: string;
-  stayId: string;
-  roomName: string;
-  items: OrderLine[];
-  notes?: string;
-  total: number;
-  createdAt: string;
-  status?: string;
-  etaAt?: string;
-};
-
-const POLL_MS = 20_000;
+type PendingOrder = RoomOrder;
 
 function hhmm(iso: string) {
   const d = new Date(iso);
@@ -36,8 +24,9 @@ function hhmm(iso: string) {
  * Confirmar lança os itens na conta da estadia (e abate o stock) de uma só vez; recusar não cobra nada.
  */
 export function PendingRoomOrders() {
-  const { companyId, isGuest } = useInventory();
-  const [orders, setOrders] = useState<PendingOrder[]>([]);
+  const { companyId } = useInventory();
+  // mesma pergunta partilhada que a faixa de aviso e o ecrã da cozinha
+  const orders: PendingOrder[] = useActiveRoomOrders() ?? [];
   const [busyId, setBusyId] = useState<string | null>(null);
   const [rejectingId, setRejectingId] = useState<string | null>(null);
   const [reason, setReason] = useState('');
@@ -45,31 +34,7 @@ export function PendingRoomOrders() {
   const [tick, setTick] = useState(0);
   useEffect(() => { const t = setInterval(() => setTick((n) => n + 1), 15_000); return () => clearInterval(t); }, []);
 
-  const load = useCallback(async () => {
-    if (isGuest || !companyId) return;
-    try {
-      const { getAuth } = await import('firebase/auth');
-      const token = await getAuth().currentUser?.getIdToken();
-      if (!token) return;
-      const res = await fetch(`/api/room-orders?companyId=${encodeURIComponent(companyId)}&status=active`, {
-        headers: { Authorization: `Bearer ${token}` },
-        cache: 'no-store',
-      });
-      if (!res.ok) return;
-      const json = await res.json();
-      setOrders(Array.isArray(json.orders) ? json.orders : []);
-    } catch {
-      // sem ligação: tenta outra vez no próximo ciclo
-    }
-  }, [companyId, isGuest]);
-
-  useEffect(() => {
-    load();
-    const timer = setInterval(() => {
-      if (document.visibilityState === 'visible') load();
-    }, POLL_MS);
-    return () => clearInterval(timer);
-  }, [load]);
+  const load = () => refreshRoomOrders(companyId);
 
   const confirmOrder = async (order: PendingOrder) => {
     stopOrderAlert();
