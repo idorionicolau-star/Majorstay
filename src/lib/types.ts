@@ -626,7 +626,9 @@ export type StayConsumptionItem = {
   /** Venda ao peso: peso consumido em kg */
   weightKg?: number;
   /** Registo da dedução de matéria-prima alimentar em kg */
-  dishId?: string; // Prato do dia (sem stock; desconta as doses disponíveis)
+  dishId?: string; // Cozinha: alimento vendido (o stock está no alimento)
+  portionId?: string; // Cozinha: porção vendida (ex.: Meio frango)
+  kitchenDeduct?: number; // Cozinha: quanto saiu do stock (volta se o consumo for retirado)
   rawDeduction?: {
     ingredientId: string;
     ingredientName: string;
