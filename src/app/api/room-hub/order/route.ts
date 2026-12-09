@@ -1,6 +1,6 @@
 export const dynamic = 'force-dynamic';
 
-import { isDishRef, dishIdOf, dishAvailable } from '@/lib/dishes';
+import { isDishRef, dishIdOf, portionIdOf, normalizeFood, findPortion, portionLabel, portionsLeft } from '@/lib/dishes';
 import { KITCHEN_ENABLED, isKitchenProduct } from '@/lib/features';
 import { NextResponse } from 'next/server';
 import { rateLimitOk, TOO_MANY } from '@/lib/rate-limit';
@@ -89,26 +89,25 @@ export async function POST(req: Request) {
     const lines: { productId: string; productName: string; quantity: number; unitPrice: number; totalPrice: number; weightKg?: number; notes?: string }[] = [];
     for (const [productId, quantity] of wanted) {
       if (isDishRef(productId)) {
-        // Prato do dia: preço do servidor e doses disponíveis (o desconto só acontece quando a receção confirma)
-        const dSnap = await db.doc(`companies/${companyId}/dishes/${dishIdOf(productId)}`).get();
-        const dData = dSnap.exists ? dSnap.data() || {} : null;
-        const left = dishAvailable(dData);
-        if (!dData || left <= 0) {
-          return NextResponse.json({ error: `"${String(dData?.name || 'Prato')}" está esgotado. Atualize a página.` }, { status: 400 });
+        // Cozinha: preço da porção (do servidor) e quantas ainda saem (o stock só desce quando a receção confirma)
+        const fId = dishIdOf(productId);
+        const dSnap = await db.doc(`companies/${companyId}/dishes/${fId}`).get();
+        const food = dSnap.exists ? normalizeFood(fId, dSnap.data()) : null;
+        const portion = food ? findPortion(food, portionIdOf(productId)) : null;
+        const left = food && portion ? portionsLeft(food.stock, portion) : 0;
+        if (!food || !portion || left <= 0) {
+          return NextResponse.json({ error: `"${food && portion ? portionLabel(food, portion) : 'Prato'}" está esgotado. Atualize a página.` }, { status: 400 });
         }
+        const label = portionLabel(food, portion);
         if (quantity > left) {
-          return NextResponse.json({ error: `"${String(dData.name)}": só há ${left} dose(s) disponível(is).` }, { status: 400 });
-        }
-        const dPrice = Number(dData.price);
-        if (!Number.isFinite(dPrice) || dPrice <= 0) {
-          return NextResponse.json({ error: 'Um dos pratos não tem preço definido.' }, { status: 400 });
+          return NextResponse.json({ error: `"${label}": só há ${left} disponível(is).` }, { status: 400 });
         }
         lines.push({
           productId,
-          productName: String(dData.name || 'Prato').trim(),
+          productName: label,
           quantity,
-          unitPrice: dPrice,
-          totalPrice: dPrice * quantity,
+          unitPrice: portion.price,
+          totalPrice: portion.price * quantity,
           ...(itemNotes.has(productId) ? { notes: itemNotes.get(productId) } : {}),
         });
         continue;

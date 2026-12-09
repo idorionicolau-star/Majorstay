@@ -95,7 +95,7 @@ export function RoomConsumptionDialog({
   // Unir produtos cadastrados no inventário com itens típicos de bar
   const { dishes } = useDishes(open);
   const dishItems = useMemo(
-    () => dishes.map((d) => ({ id: `dish:${d.id}`, name: d.name, category: 'Pratos do dia', price: d.price, stock: d.available, isDish: false, rawIngredientId: undefined, rawIngredientName: undefined, rawQuantityPerPortion: undefined, soldByWeight: false })),
+    () => dishes.map((d) => ({ id: `dish:${d.id}`, name: d.name, category: 'Cozinha', price: d.price, stock: d.available, isDish: false, rawIngredientId: undefined, rawIngredientName: undefined, rawQuantityPerPortion: undefined, soldByWeight: false })),
     [dishes]
   );
   const availableItems = useMemo(() => {

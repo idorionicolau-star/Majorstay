@@ -1,4 +1,4 @@
-import { DISH_PREFIX, dishAvailable } from '@/lib/dishes';
+import { dishRef, normalizeFood, portionLabel, portionsLeft } from '@/lib/dishes';
 import { KITCHEN_ENABLED, isKitchenProduct } from '@/lib/features';
 
 export type RoomMenuItem = { id: string; name: string; price: number; category?: string; isDish?: boolean; soldByWeight?: boolean; unit?: string; available?: number };
@@ -37,14 +37,16 @@ export async function loadRoomMenu(db: FirebaseFirestore.Firestore, companyId: s
 
         if (barProducts.length >= 30) break;
       }
-      // Pratos do dia: só os que ainda têm doses hoje
+      // Cozinha: cada porção que ainda sai com o stock que há (ex.: Frango (Meio), Frango (Dose))
       const dishSnap = await db.collection(`companies/${companyId}/dishes`).limit(60).get();
       for (const d of dishSnap.docs) {
-        const dd = d.data() || {};
-        const left = dishAvailable(dd);
-        const price = Number(dd.price);
-        if (left <= 0 || !Number.isFinite(price) || price <= 0) continue;
-        barProducts.push({ id: `${DISH_PREFIX}${d.id}`, name: String(dd.name || 'Prato').trim(), price, category: 'Pratos do dia', isDish: true, unit: 'un', available: left });
+        const food = normalizeFood(d.id, d.data());
+        if (!food) continue;
+        for (const portion of food.portions) {
+          const left = portionsLeft(food.stock, portion);
+          if (left <= 0) continue;
+          barProducts.push({ id: dishRef(food.id, portion.id), name: portionLabel(food, portion), price: portion.price, category: 'Cozinha', isDish: true, unit: 'un', available: left });
+        }
       }
     } catch (e) {
       console.warn('Erro ao carregar produtos do bar:', e);

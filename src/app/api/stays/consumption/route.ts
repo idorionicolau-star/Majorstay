@@ -1,6 +1,6 @@
 export const dynamic = 'force-dynamic';
 
-import { isDishRef, dishIdOf, dishAvailable, dishDayKey } from '@/lib/dishes';
+import { isDishRef, dishIdOf, portionIdOf, normalizeFood, findPortion, portionLabel, portionsLeft, foodFields, round3, type KitchenFood } from '@/lib/dishes';
 import { KITCHEN_ENABLED, isKitchenProduct } from '@/lib/features';
 import { NextResponse } from 'next/server';
 import { initializeAdmin, verifyIdToken } from '@/lib/firebase-admin';
@@ -168,7 +168,10 @@ export async function POST(req: Request) {
           const dSnaps = await Promise.all(dishIds.map((id) => transaction.get(db.doc(`companies/${companyId}/dishes/${id}`))));
           dishIds.forEach((id, idx) => dishSnaps.set(id, dSnaps[idx]));
         }
+        // Cozinha: stock que sobra de cada alimento à medida que se lançam as porções (vários itens do mesmo alimento)
         const dishLeft = new Map<string, number>();
+        const dishFoods = new Map<string, KitchenFood>();
+        const kitchenMoves: Record<string, unknown>[] = [];
 
         // Leitura prévia dos serviços cadastrados (se existirem)
         const serviceSnaps = new Map<string, FirebaseFirestore.DocumentSnapshot>();
@@ -223,20 +226,27 @@ export async function POST(req: Request) {
           let isService = Boolean(rawItem.isService);
           let resolvedServiceId: string | undefined = undefined;
           let resolvedDishId: string | undefined = undefined;
+          let resolvedPortion: { id: string; deduct: number } | undefined = undefined;
 
           if (isDishRef(rawItem.productId)) {
-            // Prato do dia: preço do servidor; desconta as doses disponíveis (sem stock nem ingredientes)
-            const dId = dishIdOf(String(rawItem.productId).trim());
+            // Cozinha: preço da porção (do servidor) e desconto no stock do alimento (ex.: meio frango = 0,5)
+            const ref = String(rawItem.productId).trim();
+            const dId = dishIdOf(ref);
             const dSnap = dishSnaps.get(dId);
-            const dData = dSnap && dSnap.exists ? dSnap.data() || {} : null;
-            if (!dData || dData.deletedAt) throw new Error('Este prato já não existe.');
-            const left = dishLeft.has(dId) ? (dishLeft.get(dId) as number) : dishAvailable(dData);
-            if (qty > left) throw new Error(`"${dData.name || 'Prato'}": só há ${left} dose(s) disponível(is) hoje.`);
-            dishLeft.set(dId, left - qty);
-            resolvedUnitPrice = Number(dData.price) || 0;
-            if (!(resolvedUnitPrice > 0)) throw new Error(`Preço inválido no prato "${dData.name || dId}".`);
-            resolvedProductName = String(dData.name || resolvedProductName || 'Prato');
+            const food = dSnap && dSnap.exists ? normalizeFood(dId, dSnap.data()) : null;
+            if (!food) throw new Error('Este prato já não existe.');
+            const portion = findPortion(food, portionIdOf(ref));
+            if (!portion) throw new Error(`"${food.name}": esta porção já não existe. Atualize a página.`);
+            const label = portionLabel(food, portion);
+            const left = dishLeft.has(dId) ? (dishLeft.get(dId) as number) : food.stock;
+            const need = round3(qty * portion.deduct);
+            if (need > left + 1e-9) throw new Error(`"${label}": só há ${portionsLeft(left, portion)} disponível(is).`);
+            dishLeft.set(dId, round3(left - need));
+            dishFoods.set(dId, food);
+            resolvedUnitPrice = portion.price;
+            resolvedProductName = label;
             resolvedDishId = dId;
+            resolvedPortion = { id: portion.id, deduct: need };
           } else if (rawItem.productId && typeof rawItem.productId === 'string' && rawItem.productId.trim() !== '') {
             // Produto do catálogo: lê da base de dados e ignora o unitPrice do cliente
             const prodRef = db.doc(`companies/${companyId}/products/${rawItem.productId.trim()}`);
@@ -381,6 +391,7 @@ export async function POST(req: Request) {
             id: `cons-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`,
             ...(rawItem.productId && !resolvedDishId ? { productId: rawItem.productId } : {}),
             ...(resolvedDishId ? { dishId: resolvedDishId } : {}),
+            ...(resolvedPortion ? { portionId: resolvedPortion.id, kitchenDeduct: resolvedPortion.deduct } : {}),
             ...(resolvedServiceId ? { serviceId: resolvedServiceId } : {}),
             isService: isService || Boolean(resolvedServiceId),
             productName: resolvedProductName,
@@ -397,12 +408,23 @@ export async function POST(req: Request) {
           };
 
           newItems.push(consumptionItem);
+          if (resolvedDishId && resolvedPortion) {
+            const food = dishFoods.get(resolvedDishId);
+            kitchenMoves.push({
+              foodId: resolvedDishId, foodName: food?.name || resolvedProductName, unit: food?.unit || 'prato', type: 'sale',
+              qty: resolvedPortion.deduct, portionName: resolvedProductName, quantity: qty, amount: totalPrice,
+              stockAfter: dishLeft.get(resolvedDishId), stayId, where: 'quarto',
+              by: decoded.uid, byName: employeeName, at: new Date().toISOString(),
+            });
+          }
         }
 
-        // Descontar as doses dos pratos vendidos
+        // Descontar o stock da cozinha (e passar ao formato novo um prato do dia antigo) + registar as vendas
         dishLeft.forEach((left, dId) => {
-          transaction.update(db.doc(`companies/${companyId}/dishes/${dId}`), { available: left, availableDay: dishDayKey(), updatedAt: new Date().toISOString() });
+          const food = dishFoods.get(dId);
+          transaction.set(db.doc(`companies/${companyId}/dishes/${dId}`), { ...(food?.legacy ? foodFields(food) : {}), stock: round3(left), v: 2, updatedAt: new Date().toISOString() }, { merge: true });
         });
+        for (const m of kitchenMoves) transaction.set(db.collection(`companies/${companyId}/kitchenMoves`).doc(), m);
 
         updatedConsumptions = [...currentConsumptions, ...newItems];
 
@@ -464,12 +486,19 @@ export async function POST(req: Request) {
             });
           }
         } else if (targetItem.dishId) {
-          // Prato do dia: as doses voltam a ficar disponíveis (só se ainda for o mesmo dia)
+          // Cozinha: o que tinha sido descontado volta ao stock. Vendas antigas (antes das porções) não devolvem nada.
+          const back = Number(targetItem.kitchenDeduct) || 0;
           const dRef = db.doc(`companies/${companyId}/dishes/${targetItem.dishId}`);
           const dSnap = await transaction.get(dRef);
-          if (dSnap.exists && (dSnap.data() || {}).availableDay === dishDayKey()) {
-            const dData = dSnap.data() || {};
-            transaction.update(dRef, { available: dishAvailable(dData) + targetItem.quantity, availableDay: dishDayKey(), updatedAt: new Date().toISOString() });
+          const food = dSnap.exists ? normalizeFood(targetItem.dishId, dSnap.data()) : null;
+          if (food && back > 0) {
+            const stockAfter = round3(food.stock + back);
+            transaction.set(dRef, { ...(food.legacy ? foodFields(food) : {}), stock: stockAfter, v: 2, updatedAt: new Date().toISOString() }, { merge: true });
+            transaction.set(db.collection(`companies/${companyId}/kitchenMoves`).doc(), {
+              foodId: targetItem.dishId, foodName: food.name, unit: food.unit, type: 'return', qty: back, stockAfter,
+              portionName: targetItem.productName, quantity: targetItem.quantity, stayId, reason: 'Consumo retirado da conta do quarto',
+              by: decoded.uid, byName: employeeName, at: new Date().toISOString(),
+            });
           }
         } else if (targetItem.productId) {
           // Devolução de stock convencional se o item tiver productId
