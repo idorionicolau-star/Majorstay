@@ -1,5 +1,7 @@
 export const dynamic = 'force-dynamic';
 
+import { sendKitchenLowStockEmail } from '@/lib/kitchen-alert-server';
+import { lowStockCrossings, type LowStockItem } from '@/lib/kitchen-report';
 import { isDishRef, dishIdOf, portionIdOf, normalizeFood, findPortion, portionLabel, portionsLeft, foodFields, round3, type KitchenFood } from '@/lib/dishes';
 import { KITCHEN_ENABLED, isKitchenProduct } from '@/lib/features';
 import { NextResponse } from 'next/server';
@@ -105,6 +107,7 @@ export async function POST(req: Request) {
 
     const stayRef = db.doc(`companies/${companyId}/stays/${stayId}`);
 
+    let kitchenLow: LowStockItem[] = [];
     const result = await db.runTransaction(async (transaction) => {
       const staySnap = await transaction.get(stayRef);
       if (!staySnap.exists) {
@@ -420,6 +423,10 @@ export async function POST(req: Request) {
         }
 
         // Descontar o stock da cozinha (e passar ao formato novo um prato do dia antigo) + registar as vendas
+        kitchenLow = lowStockCrossings([...dishLeft.entries()].map(([dId, left]) => {
+          const f = dishFoods.get(dId);
+          return { name: f?.name || 'Alimento', unit: f?.unit || 'prato', minStock: f?.minStock || 0, before: f?.stock || 0, after: left };
+        }));
         dishLeft.forEach((left, dId) => {
           const food = dishFoods.get(dId);
           transaction.set(db.doc(`companies/${companyId}/dishes/${dId}`), { ...(food?.legacy ? foodFields(food) : {}), stock: round3(left), v: 2, updatedAt: new Date().toISOString() }, { merge: true });
@@ -587,6 +594,7 @@ export async function POST(req: Request) {
       };
     });
 
+    await sendKitchenLowStockEmail(companyId, kitchenLow);
     return NextResponse.json({
       success: true,
       message: action === 'add' ? 'Consumo(s) registado(s) com sucesso.' : 'Consumo removido com sucesso.',

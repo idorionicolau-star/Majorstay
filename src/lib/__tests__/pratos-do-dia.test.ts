@@ -1,5 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
+const mockLowStockEmail = vi.fn();
+vi.mock('@/lib/kitchen-alert-server', () => ({ sendKitchenLowStockEmail: (...a: unknown[]) => mockLowStockEmail(...a) }));
+
 // Mock dependencies for the consumption route
 const mockVerifyIdToken = vi.fn();
 const mockRunTransaction = vi.fn();
@@ -138,6 +141,12 @@ describe('Cozinha: frango em porções', () => {
         set: (ref: { path: string }, data: Record<string, any>, opts?: { merge?: boolean }) => { db[ref.path] = opts?.merge ? { ...(db[ref.path] || {}), ...data } : data; },
       })
     );
+  });
+
+  it('chegar ao mínimo numa venda no quarto avisa por e-mail', async () => {
+    mockLowStockEmail.mockReset();
+    await call({ action: 'add', items: [{ productId: 'dish:frango:int', quantity: 1 }] });
+    expect(mockLowStockEmail).toHaveBeenCalledWith(companyId, [{ name: 'Frango', stock: 1, minStock: 1, unit: 'un' }]);
   });
 
   it('meio frango + 2 doses tiram 1 frango, cada um ao seu preço', async () => {

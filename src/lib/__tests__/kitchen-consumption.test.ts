@@ -1,5 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
+const mockLowStockEmail = vi.fn();
+vi.mock('@/lib/kitchen-alert-server', () => ({ sendKitchenLowStockEmail: (...a: unknown[]) => mockLowStockEmail(...a) }));
+
 // Mock dependencies for the consumption route
 const mockVerifyIdToken = vi.fn();
 const mockRunTransaction = vi.fn();

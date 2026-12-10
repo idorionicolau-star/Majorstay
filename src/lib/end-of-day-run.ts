@@ -6,6 +6,8 @@ import { formatCurrency } from '@/lib/utils';
 import { isCountableSale, saleIncome } from '@/lib/sale-filters';
 import { checkInsWithoutPlate, openStays, stayRow, staysClosedBetween, totalsByPayment, type StayLike } from '@/lib/stay-report';
 import { noPlateHtml, parkedHtml, paymentsHtml, staysHtml } from '@/lib/stay-report-email';
+import { normalizeFood, type KitchenFood } from '@/lib/dishes';
+import { kitchenDayHtml, kitchenDaySummary, type KitchenMove } from '@/lib/kitchen-report';
 import { criticalProducts, escapeHtml, reportDayForSlot, isMorningSlot, reportTime, closestReportSlot, saleOnDay, topProducts } from '@/lib/daily-report';
 
 const APP_URL = BRAND.appUrl;
@@ -117,9 +119,22 @@ export async function runEndOfDay(slot: string, onlyCompanyId?: string): Promise
             } catch (e) {
                 console.error('[end-of-day] estadias', companyId, e instanceof Error ? e.message : e);
             }
+            // 4. Cozinha: o que vendeu, entrou e se perdeu no dia, e o stock de agora (só se a empresa usa a cozinha).
+            //    Se falhar, o relatório sai na mesma, sem esta secção.
+            let kitchenSection = '';
+            try {
+                const [movesSnap, foodsSnap] = await Promise.all([
+                    db.collection(`companies/${companyId}/kitchenMoves`).where('at', '>=', startISO).where('at', '<=', endISO).get(),
+                    db.collection(`companies/${companyId}/dishes`).limit(200).get(),
+                ]);
+                const foods = foodsSnap.docs.map((d) => normalizeFood(d.id, d.data())).filter((f): f is KitchenFood => f !== null);
+                kitchenSection = kitchenDayHtml(kitchenDaySummary(movesSnap.docs.map((d) => d.data() as KitchenMove), foods));
+            } catch (e) {
+                console.error('[end-of-day] cozinha', companyId, e instanceof Error ? e.message : e);
+            }
             const payments = totalsByPayment(countable.map((sl) => ({ paymentMethod: sl.paymentMethod, amount: saleIncome(sl) })));
 
-            // 4. Prepare HTML
+            // 5. Prepare HTML
             const displayName = escapeHtml(companyData.name || BRAND.name);
             const logoUrl = companyData.logoUrl ? escapeHtml(companyData.logoUrl) : '';
             const qty = (n: number, unit?: string) => `${n.toLocaleString('pt-PT')}${unit ? ` ${escapeHtml(unit)}` : ''}`;
@@ -180,6 +195,7 @@ export async function runEndOfDay(slot: string, onlyCompanyId?: string): Promise
  
        ${staysSection}
        ${paymentsHtml(payments)}
+       ${kitchenSection}
        ${topHtml}
        ${criticalHtml}
 

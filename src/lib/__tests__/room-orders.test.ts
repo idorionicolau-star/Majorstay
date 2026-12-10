@@ -1,5 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
+const mockLowStockEmail = vi.fn();
+vi.mock('@/lib/kitchen-alert-server', () => ({ sendKitchenLowStockEmail: (...a: unknown[]) => mockLowStockEmail(...a) }));
+
 type Doc = Record<string, any>;
 let db: Record<string, Doc> = {};
 const mockVerify = vi.fn();

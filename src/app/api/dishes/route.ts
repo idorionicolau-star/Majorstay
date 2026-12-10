@@ -4,6 +4,8 @@ import { NextResponse } from 'next/server';
 import { initializeAdmin, verifyIdToken } from '@/lib/firebase-admin';
 import { authFailedResponse, serverErrorResponse } from '@/lib/auth-failure';
 import { getEmployeeCached } from '@/lib/server-cache';
+import { sendKitchenLowStockEmail } from '@/lib/kitchen-alert-server';
+import { lowStockCrossings, type LowStockItem } from '@/lib/kitchen-report';
 import {
   foodFields, normalizeFood, parseStockQty, portionLabel, portionsLeft, round3, sanitizeFoodInput,
   type KitchenFood,
@@ -107,6 +109,7 @@ export async function POST(req: Request) {
       const cost = body.cost === '' || body.cost == null ? null : Math.round(Number(body.cost) * 100) / 100;
       if (cost !== null && (!Number.isFinite(cost) || cost < 0 || cost > 1e8)) return NextResponse.json({ error: 'Custo inválido.' }, { status: 400 });
 
+      let low: LowStockItem[] = [];
       const result = await db.runTransaction(async (tx) => {
         const ref = col.doc(id);
         const snap = await tx.get(ref);
@@ -116,6 +119,7 @@ export async function POST(req: Request) {
           throw Object.assign(new Error(`Só há ${round3(f.stock)} em stock: não pode tirar ${qty}.`), { http: 400 });
         }
         const stockAfter = round3(isIn ? f.stock + qty : Math.max(0, f.stock - qty));
+        low = lowStockCrossings([{ name: f.name, unit: f.unit, minStock: f.minStock, before: f.stock, after: stockAfter }]);
         tx.set(ref, { ...(f.legacy ? foodFields(f) : {}), stock: stockAfter, v: 2, updatedAt: nowIso() }, { merge: true });
         tx.set(moves.doc(), {
           foodId: id, foodName: f.name, unit: f.unit, type: isIn ? 'in' : 'loss', qty, stockAfter,
@@ -124,6 +128,7 @@ export async function POST(req: Request) {
         });
         return { stock: stockAfter };
       });
+      await sendKitchenLowStockEmail(companyId, low);
       return NextResponse.json({ success: true, ...result });
     }
 

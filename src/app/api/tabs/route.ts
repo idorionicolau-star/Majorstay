@@ -7,6 +7,8 @@ import { authFailedResponse, isQuotaError, serverErrorResponse } from '@/lib/aut
 import { nextGuideNumber } from '@/lib/sale-plan';
 import { cleanClientName, tabTotal, type TabItem } from '@/lib/tabs';
 import { isKitchenProduct, KITCHEN_ENABLED } from '@/lib/features';
+import { sendKitchenLowStockEmail } from '@/lib/kitchen-alert-server';
+import { lowStockCrossings, type LowStockItem } from '@/lib/kitchen-report';
 import { dishIdOf, dishRef, findPortion, foodFields, isDishRef, normalizeFood, portionIdOf, portionLabel, portionsLeft, round3 } from '@/lib/dishes';
 
 /**
@@ -87,6 +89,7 @@ export async function POST(req: Request) {
       const clientName = cleanClientName(body.clientName) || 'Consumidor Final (Balcão)';
       const companyRef = db.doc(`companies/${companyId}`);
       const foodIds: string[] = Array.from(new Set(lines.map((l: { productId: string }) => dishIdOf(l.productId))));
+      let low: LowStockItem[] = [];
       const result = await db.runTransaction(async (tx) => {
         const companySnap = await tx.get(companyRef);
         const foodSnaps = await Promise.all(foodIds.map((id) => tx.get(db.doc(`companies/${companyId}/dishes/${id}`))));
@@ -119,6 +122,10 @@ export async function POST(req: Request) {
             amount: total, where: 'balcão', guideNumber, by: decoded.uid, byName: name, at: at.toISOString(),
           });
         }
+        low = lowStockCrossings([...left.entries()].map(([id, after]) => {
+          const f = foods.get(id);
+          return { name: f?.name || 'Alimento', unit: f?.unit || 'prato', minStock: f?.minStock || 0, before: f?.stock || 0, after };
+        }));
         left.forEach((stock, id) => {
           const food = foods.get(id);
           tx.set(db.doc(`companies/${companyId}/dishes/${id}`), { ...(food?.legacy ? foodFields(food) : {}), stock, v: 2, updatedAt: now() }, { merge: true });
@@ -126,6 +133,7 @@ export async function POST(req: Request) {
         tx.update(companyRef, { saleCounter, ...numberingUpdate });
         return { guideNumber, total: round2(sold.reduce((t, s) => t + s.price * s.quantity, 0)), lines: sold.map((s) => ({ productName: s.label, quantity: s.quantity, totalPrice: round2(s.price * s.quantity) })) };
       });
+      await sendKitchenLowStockEmail(companyId, low);
       return NextResponse.json({ success: true, ...result });
     }
 
@@ -167,6 +175,7 @@ export async function POST(req: Request) {
         // Cozinha: preço da porção e desconto no stock do alimento, já ao lançar (como o bar)
         const foodId = dishIdOf(productId);
         const foodRef = db.doc(`companies/${companyId}/dishes/${foodId}`);
+        let low: LowStockItem[] = [];
         await db.runTransaction(async (tx) => {
           const tabSnap = await tx.get(tabRef);
           const foodSnap = await tx.get(foodRef);
@@ -178,6 +187,7 @@ export async function POST(req: Request) {
           const need = round3(quantity * portion.deduct);
           if (need > food.stock + 1e-9) throw new Error(`"${label}": só há ${portionsLeft(food.stock, portion)} disponível(is).`);
           const stockAfter = round3(food.stock - need);
+          low = lowStockCrossings([{ name: food.name, unit: food.unit, minStock: food.minStock, before: food.stock, after: stockAfter }]);
           const ref = dishRef(food.id, portion.id);
           const items: TabItem[] = Array.isArray(tabSnap.data()?.items) ? tabSnap.data()!.items : [];
           const same = items.find((i) => i.productId === ref && i.unitPrice === portion.price);
@@ -199,6 +209,7 @@ export async function POST(req: Request) {
           tx.update(tabRef, { items: nextItems, updatedAt: now() });
           resultItems = nextItems;
         });
+        await sendKitchenLowStockEmail(companyId, low);
         return NextResponse.json({ success: true, items: resultItems });
       }
       const prodRef = db.doc(`companies/${companyId}/products/${productId}`);
