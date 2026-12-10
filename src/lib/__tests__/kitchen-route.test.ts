@@ -1,5 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
+const mockLowStockEmail = vi.fn();
+vi.mock('@/lib/kitchen-alert-server', () => ({ sendKitchenLowStockEmail: (...a: unknown[]) => mockLowStockEmail(...a) }));
+
 type Doc = Record<string, any>;
 let db: Record<string, Doc> = {};
 let autoId = 0;
@@ -65,6 +68,7 @@ const frango = {
 
 beforeEach(() => {
   autoId = 0;
+  mockLowStockEmail.mockReset();
   db = {
     [`companies/${C}/employees/boss`]: { username: 'Chefe', role: 'Admin' },
     [`companies/${C}/employees/ana`]: { username: 'Ana', role: 'Employee', permissions: { rooms: 'write' } },
@@ -171,3 +175,17 @@ describe('cozinha: histórico', () => {
     expect(json.moves.map((m: any) => m.type).sort()).toEqual(['in', 'loss']);
   });
 });
+
+describe('quebra que leva ao mínimo', () => {
+  it('avisa por e-mail', async () => {
+    as('ana');
+    await call({ action: 'stockLoss', id: 'frango', qty: 1, reason: 'estragado' });
+    expect(mockLowStockEmail).toHaveBeenCalledWith(C, [{ name: 'Frango', stock: 1, minStock: 1, unit: 'un' }]);
+  });
+  it('entrada nunca avisa', async () => {
+    as('ana');
+    await call({ action: 'stockIn', id: 'frango', qty: 1 });
+    expect(mockLowStockEmail).toHaveBeenCalledWith(C, []);
+  });
+});
+

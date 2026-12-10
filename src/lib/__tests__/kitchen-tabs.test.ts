@@ -1,5 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
+const mockLowStockEmail = vi.fn();
+vi.mock('@/lib/kitchen-alert-server', () => ({ sendKitchenLowStockEmail: (...a: unknown[]) => mockLowStockEmail(...a) }));
+
 type Doc = Record<string, any>;
 let db: Record<string, Doc> = {};
 let autoId = 0;
@@ -64,6 +67,7 @@ const docs = (part: string) => Object.entries(db).filter(([k]) => k.includes(`/$
 
 beforeEach(() => {
   autoId = 0;
+  mockLowStockEmail.mockReset();
   mockVerify.mockResolvedValue({ uid: 'ana', companyId: C });
   db = {
     [`companies/${C}`]: { name: 'Hotel', saleCounter: 5 },
@@ -175,3 +179,21 @@ describe('venda rápida da cozinha (paga logo)', () => {
     expect(db[FOOD].stock).toBe(2);
   });
 });
+
+describe('aviso de stock mínimo (e-mail)', () => {
+  it('ao chegar ao mínimo (2 → 1, mínimo 1) avisa uma vez', async () => {
+    await call({ action: 'add', tabId: 't1', productId: 'dish:frango:int', quantity: 1 });
+    expect(mockLowStockEmail).toHaveBeenCalledWith(C, [{ name: 'Frango', stock: 1, minStock: 1, unit: 'un' }]);
+  });
+
+  it('acima do mínimo não avisa', async () => {
+    await call({ action: 'add', tabId: 't1', productId: 'dish:frango:dose', quantity: 1 });
+    expect(mockLowStockEmail).toHaveBeenCalledWith(C, []);
+  });
+
+  it('venda rápida que leva ao mínimo também avisa', async () => {
+    await call({ action: 'quickSale', paymentMethod: 'Numerário', items: [{ productId: 'dish:frango:meio', quantity: 2 }] });
+    expect(mockLowStockEmail).toHaveBeenCalledWith(C, [{ name: 'Frango', stock: 1, minStock: 1, unit: 'un' }]);
+  });
+});
+
